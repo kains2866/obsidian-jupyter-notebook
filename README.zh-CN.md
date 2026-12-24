@@ -23,7 +23,7 @@
 - **在本机完成代码工作流**：选择 Python 环境、管理依赖、交互输入、查看运行耗时与丰富输出。
 - **带走文件，继续使用**：同一份标准 `.ipynb` 可在 Jupyter 或 VS Code 中打开。属性保存在 Markdown YAML 块内，不生成伴随 Markdown 文件。
 
-**[0.7.6 更新](https://github.com/kains2866/obsidian-jupyter-notebook/releases/tag/0.7.6)**：修复后台延迟加载的 Notebook 标签页导致环境安装、删除和设置刷新报错的问题；环境窗口在确认或准备操作时关闭后，停止尚未开始的安装、修复与删除，并释放操作锁；修复窗口关闭后仍可能选择环境或打开依赖管理界面的问题。完整变更见 [更新记录](CHANGELOG.md)。
+**[0.8.0 更新](https://github.com/kains2866/obsidian-jupyter-notebook/releases/tag/0.8.0)**：支持选择本机 Jupyter 内核，包括 IJulia；新增只读模式、单元格链接和已保存输出嵌入；改善外部保存时的索引恢复，限制 Dataview 扫描并发。完整变更见 [更新记录](CHANGELOG.md)。
 
 ## 文档导航
 
@@ -113,6 +113,24 @@
 | 添加单元格 | 悬停在单元格之间，选择代码或 Markdown |
 
 长块编辑时，单元格工具条会保持在顶部导航栏下方，并受到所属块边界约束。编辑边框、当前行、括号匹配和当前块内的同名词高亮使用主题颜色；同名词匹配不等同于 Python 语义引用分析。
+
+### 跟随外部编辑与引用单元格
+
+保存修改后，在「更多操作」中选择「只读模式」。当前标签页通过原生索引跟随外部保存。点击「返回编辑」即可继续编辑。原生索引不可用时，可重新打开文件刷新。已有的空闲内核会保留变量。
+
+在单元格菜单中点击「复制单元格链接」，即可粘贴 `[[Research/Model.ipynb#cell=calc]]` 这样的链接。代码单元格还可选择「复制输出嵌入」，将完整代码块粘贴到 Markdown 笔记中。在阅读视图中查看已经保存的输出，无需运行代码。
+
+````markdown
+```ipynb
+Research/Model.ipynb#cell=calc
+```
+````
+
+路径从知识库根目录算起。文件移动后需更新嵌入路径。缺少唯一 ID 的单元格会使用从 1 开始的序号，如 `#cell-index=2`，调整顺序后需更新序号引用。
+
+### 运行已注册的 Jupyter 内核
+
+先配置带有 `jupyter_client` 的桥接 Python，再打开「更多操作 → 选择 Jupyter 内核」，选择桥接环境能发现的可信本机内核，例如 IJulia。切换时会关闭当前内核并清除变量。选择只在当前标签页生效。点击环境按钮可以切回 Python 环境。插件不会依据 Notebook 元数据自动选择可执行程序。
 
 ## Python 环境与依赖
 
@@ -259,7 +277,7 @@ HTML `div` 提示块使用主题底色和边框；`alert-success`、`alert-info`
 
 ## 当前限制
 
-- 代码编辑与运行目前面向 Python，不支持远程内核。
+- Python 环境支持语法高亮、导入检查与包管理。通过 kernelspec 显式选择的内核使用纯文本代码编辑。不支持远程服务器。
 - 暂不支持 Notebook widgets 和活动 JavaScript 输出。HTML 输出内的静态 SVG 会经过安全过滤；支持顶部内联 stdin 输入。
 - 内嵌附件预览支持 PNG、JPEG、GIF、WebP 与安全 SVG；其他 MIME 数据会保留，但不提供预览。
 - Notebook 原生索引依赖经过能力检查的 Obsidian 内部接口；不兼容时仍可编辑和运行。尚未接入核心“文件属性”侧栏和 Bases。

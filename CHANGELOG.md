@@ -1,14 +1,24 @@
 ---
 title: Obsidian Jupyter Notebook 更新记录
 created: 2026-10-13
-updated: 2026-10-30
-version: "0.7.6"
+updated: 2026-12-24
+version: "0.8.0"
 status: readyForReview
 scope:
   - obsidian-ipynb
 ---
 
 # 更新记录
+
+## [0.8.0] - 2026-12-24
+
+- 支持选择本机 Jupyter 内核，包括 IJulia
+- 新增只读模式、单元格链接和已保存输出嵌入
+- 改善外部保存时的索引恢复，限制 Dataview 扫描并发
+
+- Choose local Jupyter kernels including IJulia
+- Follow external edits in read-only mode, link to cells and embed saved outputs
+- Recover from transient indexing failures and limit concurrent Dataview reads
 
 ## [0.7.6] - 2026-10-30
 

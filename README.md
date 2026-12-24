@@ -23,7 +23,7 @@
 - **A complete local workflow:** Python environments, package management, interactive input, execution timing, and rich outputs.
 - **A standard file you can keep using elsewhere:** open the same `.ipynb` in Jupyter or VS Code. Properties stay in a Markdown YAML cell; no companion Markdown files are created.
 
-**New in [0.7.6](https://github.com/kains2866/obsidian-jupyter-notebook/releases/tag/0.7.6):** Fix environment installation, removal, and settings refresh errors caused by deferred Notebook tabs; Stop pending installation, repair, and removal when the environment window closes during confirmation or preparation, and release operation locks; Prevent environment selection or dependency manager opening after the environment window has closed. See the [changelog](CHANGELOG.md) for details.
+**New in [0.8.0](https://github.com/kains2866/obsidian-jupyter-notebook/releases/tag/0.8.0):** Choose local Jupyter kernels including IJulia; Follow external edits in read-only mode, link to cells and embed saved outputs; Recover from transient indexing failures and limit concurrent Dataview reads. See the [changelog](CHANGELOG.md) for details.
 
 ## Documentation
 
@@ -113,6 +113,24 @@ The list shows each environment's version, dependency status, and whether it is 
 | Add a cell | Hover between cells and choose Code or Markdown |
 
 When editing a long cell, its toolbar stays below the top navigation bar and remains within that cell's boundaries. The editing border, active line, matching brackets, and same-word highlights within the current cell use theme colors. Same-word matching is not Python semantic reference analysis.
+
+### Follow external edits and reference cells
+
+Save your work and choose **More actions → Read-only mode**. This tab follows saved changes through Obsidian's native notebook index. Use **Return to editing** to resume editing. If native indexing is unavailable, reopen the file to refresh. An existing idle kernel keeps its variables.
+
+From the cell menu choose **Copy cell link** to paste a link such as `[[Research/Model.ipynb#cell=calc]]`. For a code cell choose **Copy output embed** and paste the entire block into a Markdown note. Reading view displays the saved output without running code.
+
+````markdown
+```ipynb
+Research/Model.ipynb#cell=calc
+```
+````
+
+Use a vault-relative path. Update the block after moving the file. Cells without a unique ID use a one-based position such as `#cell-index=2`. Update positional references after reordering.
+
+### Run a registered Jupyter kernel
+
+Configure a local Python bridge with `jupyter_client`, then use **More actions → Choose Jupyter kernel**. Select a trusted kernelspec registered with that bridge, such as IJulia. Switching closes the current kernel and clears variables. The selection applies to this tab only. Click the environment button to switch back to a Python environment. Notebook metadata never selects an executable automatically.
 
 ## Python environments and dependencies
 
@@ -263,7 +281,7 @@ Offscreen recycling considers cell count, source/output size, image count, and e
 
 ## Current limitations
 
-- Code editing and execution currently target Python. Remote kernels are not supported.
+- Python highlighting, import checks and package management target Python environments. Explicit kernelspec selections use plain code editing. Remote servers are not supported.
 - Notebook widgets and active JavaScript outputs are not supported. Static SVG within HTML output is filtered for safety; inline stdin prompts are supported.
 - Embedded attachment preview supports PNG, JPEG, GIF, WebP, and sanitized SVG; other MIME types are preserved without preview.
 - Native Notebook indexing uses guarded internal Obsidian interfaces. If unavailable, editing and execution remain available. The core File properties sidebar and Bases are not integrated.

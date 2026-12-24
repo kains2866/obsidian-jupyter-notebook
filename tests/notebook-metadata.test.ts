@@ -1,5 +1,8 @@
-import {expect,it,vi} from 'vitest';
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {TFile,TFolder} from 'obsidian';
+import {mkdtemp,readFile,rename,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {NotebookMetadataBridge} from '../src/notebook-metadata';
 const pos={start:{offset:0,line:0,col:0},end:{offset:10,line:0,col:10}};
 const json=(source='[[Target]] #body')=>JSON.stringify({nbformat:4,nbformat_minor:5,metadata:{keep:true},cells:[{cell_type:'code',metadata:{},source:'[[NeverIndexCode]]',outputs:[{output_type:'stream',text:'#NeverIndexOutput'}],execution_count:null},{cell_type:'markdown',id:'md',metadata:{},source}]});
@@ -10,6 +13,97 @@ function setup(){
  const owner:any={app:{metadataCache:metadata,vault,workspace:{onLayoutReady:vi.fn()}},registerEvent:vi.fn(),register:(cb:Function)=>cleanup.push(cb)};const warn=vi.fn();const bridge=new NotebookMetadataBridge(owner,warn);
  return {bridge,owner,file,target,metadata,vault,events,cleanup,warn,setDisk:(s:string)=>{disk=s}};
 }
+it('recovers from an incomplete disk file replaced without another modify event',async()=>{
+ const s=setup(),root=await mkdtemp(join(tmpdir(),'ipynb-index-'));
+ const path=join(root,s.file.path),replacement=json('# Replacement');
+ try{
+  s.bridge.start();
+  s.vault.cachedRead=s.vault.read=()=>readFile(path,'utf8');
+  await writeFile(path,'{"cells":[');
+  await s.bridge.refresh(s.file);
+  await writeFile(path+'.new',replacement);
+  await rename(path+'.new',path);
+  await vi.waitFor(()=>expect(s.bridge.get(s.file.path)?.document.text).toBe('# Replacement'),{timeout:2500});
+  expect(await readFile(path,'utf8')).toBe(replacement);
+  expect(s.warn).not.toHaveBeenCalled();
+ }finally{s.bridge.dispose();await rm(root,{recursive:true,force:true})}
+});
+
+describe('external notebook saves',()=>{
+ beforeEach(()=>{vi.useFakeTimers();vi.spyOn(console,'error').mockImplementation(()=>{})});
+ afterEach(()=>{vi.useRealTimers();vi.restoreAllMocks()});
+
+ it('coalesces changes and keeps graph links until a fresh disk read succeeds',async()=>{
+  const s=setup();s.bridge.start();await s.bridge.refresh(s.file);
+  s.setDisk('{');s.vault.read=vi.fn().mockRejectedValueOnce(new Error('busy')).mockResolvedValue(json('# Ready'));
+  s.vault.process=vi.fn();
+  for(let i=0;i<5;i++)s.events.modify(s.file);
+  await vi.advanceTimersByTimeAsync(150);
+  expect(s.vault.cachedRead).toHaveBeenCalledTimes(2);
+  expect(s.metadata.resolvedLinks[s.file.path]).toEqual({'Target.md':1});
+  await vi.runAllTimersAsync();
+  expect(s.vault.read).toHaveBeenCalledTimes(2);
+  expect(s.bridge.get(s.file.path)?.document.text).toBe('# Ready');
+  expect(s.warn).not.toHaveBeenCalled();expect(s.vault.process).not.toHaveBeenCalled();
+ });
+
+ it('bounds retries and warns once per continuous failure until a successful refresh',async()=>{
+  const s=setup();s.bridge.start();await s.bridge.refresh(s.file);
+  s.setDisk('{');s.vault.read=vi.fn(async()=>'{');
+  const modify=async()=>{s.events.modify(s.file);await vi.runAllTimersAsync()};
+  await modify();expect(s.vault.read).toHaveBeenCalledTimes(2);
+  expect(s.bridge.get(s.file.path)).toBeUndefined();
+  await modify();expect(s.warn).toHaveBeenCalledTimes(1);
+  s.setDisk(json());await modify();s.setDisk('{');await modify();
+  expect(s.warn).toHaveBeenCalledTimes(2);
+ });
+
+ it.each(['delete','rename','dispose','supersede'])('cancels a scheduled retry on %s',async(action)=>{
+  const s=setup();s.bridge.start();s.setDisk('{');s.vault.read=vi.fn(async()=>json('stale'));
+  await s.bridge.refresh(s.file);
+  expect(vi.getTimerCount()).toBe(1);
+  s.setDisk(json('new'));
+  if(action==='dispose')s.bridge.dispose();
+  else if(action==='rename')s.events.rename(Object.assign(s.file,{path:'New.ipynb'}),'Book.ipynb');
+  else if(action==='delete')s.events.delete(s.file);
+  else s.events.modify(s.file);
+  await vi.runAllTimersAsync();
+  expect(s.vault.read).not.toHaveBeenCalled();expect(s.warn).not.toHaveBeenCalled();
+  expect(s.bridge.get(s.file.path)?.document.text).toBe(['rename','supersede'].includes(action)?'new':undefined);
+ });
+
+ it('invalidates an in-flight read before the debounce window ends',async()=>{
+  const s=setup();s.bridge.start();
+  let finish!:(value:string)=>void;
+  s.vault.cachedRead.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}));
+  const pending=s.bridge.refresh(s.file);
+  s.events.modify(s.file);finish(json('outdated'));await pending;
+  expect(s.metadata.computeMetadataAsync).not.toHaveBeenCalled();
+  s.setDisk(json('latest'));await vi.runAllTimersAsync();
+  expect(s.bridge.get(s.file.path)?.document.text).toBe('latest');
+ });
+
+ it('continues scanning other files while one file is awaiting retry',async()=>{
+  const s=setup();s.bridge.start();
+  const next=Object.assign(new TFile(),{path:'Second.ipynb',extension:'ipynb'});
+  s.vault.getFiles=()=>[s.file,next];s.vault.cachedRead.mockResolvedValueOnce('{');
+  s.vault.read=vi.fn(async()=>json('recovered'));
+  await s.bridge.scan();
+  expect(s.bridge.get(next.path)).toBeDefined();expect(s.bridge.get(s.file.path)).toBeUndefined();
+  await vi.runAllTimersAsync();
+  expect(s.bridge.get(s.file.path)?.document.text).toBe('recovered');
+ });
+
+ it('retries native parsing but never replays a failing publish callback',async()=>{
+  const s=setup();s.bridge.start();s.vault.read=vi.fn(async()=>json());
+  s.metadata.computeMetadataAsync.mockRejectedValueOnce(new Error('not ready'));
+  await s.bridge.refresh(s.file);await vi.runAllTimersAsync();
+  expect(s.bridge.get(s.file.path)).toBeDefined();expect(s.warn).not.toHaveBeenCalled();
+  s.metadata.trigger.mockClear().mockImplementation(()=>{throw new Error('listener')});
+  await s.bridge.refresh(s.file);await vi.runAllTimersAsync();
+  expect(s.metadata.trigger).toHaveBeenCalledTimes(1);expect(s.warn).toHaveBeenCalledOnce();
+ });
+});
 it('indexes Markdown only and provides native cache, tag iteration, graph links and backlink content without changing core storage',async()=>{
  const s=setup();const originalGet=s.metadata.getCache;expect(s.bridge.start()).toBe(true);await s.bridge.refresh(s.file);
  expect(s.metadata.getCache('Book.ipynb').tags[0].tag).toBe('#body');expect(s.metadata.getCache('Target.md')).toEqual({original:true});
@@ -25,6 +119,22 @@ it('drops older reads, removes deleted entries and ignores reads finishing after
  const s=setup();s.bridge.start();let finish!:(s:string)=>void;s.vault.cachedRead.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}));const old=s.bridge.refresh(s.file);s.setDisk(json('# Fresh'));await s.bridge.refresh(s.file);finish(json('Old'));await old;expect(s.bridge.get(s.file.path)?.document.text).toBe('# Fresh');
  s.events.delete(s.file);expect(s.bridge.get(s.file.path)).toBeUndefined();
  s.vault.cachedRead.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}));const pending=s.bridge.refresh(s.file);s.bridge.dispose();finish(json());await pending;expect(s.bridge.get(s.file.path)).toBeUndefined();
+});
+it('declines incomplete vault read APIs before installing any wrappers',()=>{
+ const s=setup(),original=s.metadata.getCache;delete s.vault.cachedRead;
+ expect(s.bridge.start()).toBe(false);expect(s.metadata.getCache).toBe(original);expect(s.warn).toHaveBeenCalledOnce();
+});
+it('restores partial wrappers when a host property cannot be replaced',()=>{
+ const s=setup(),original=s.metadata.getCache;
+ Object.defineProperty(s.metadata,'iterateFileCache',{writable:false});
+ expect(s.bridge.start()).toBe(false);expect(s.metadata.getCache).toBe(original);
+ expect(s.metadata.linkUpdaters.ipynb).toBeUndefined();expect(s.warn).toHaveBeenCalledOnce();
+});
+it('keeps the native index if a view fails to refresh',async()=>{
+ const s=setup(),log=vi.spyOn(console,'error').mockImplementation(()=>{});
+ const bridge=new NotebookMetadataBridge(s.owner,s.warn,()=>{throw new Error('closing')});
+ try{bridge.start();await bridge.refresh(s.file);expect(bridge.get(s.file.path)).toBeDefined();expect(s.warn).not.toHaveBeenCalled()}
+ finally{bridge.dispose();log.mockRestore()}
 });
 it('does not replace another plugin updater and degrades safely on unavailable native APIs',()=>{
  const s=setup();s.metadata.linkUpdaters.ipynb={external:true};expect(s.bridge.start()).toBe(false);expect(s.metadata.linkUpdaters.ipynb).toEqual({external:true});expect(s.warn).toHaveBeenCalled();

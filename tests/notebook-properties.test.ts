@@ -4,6 +4,35 @@ const notebook=(source:string)=>({nbformat:4,nbformat_minor:5,metadata:{custom:{
 const parser=(source:string)=>JSON.parse(source);
 function setup(){const handlers:Record<string,Function>={};const file:any={path:'demo.ipynb',extension:'ipynb',stat:{ctime:1,mtime:2,size:20}};const index:any={pages:new Map(),tags:{delete:vi.fn()},etags:{delete:vi.fn()},links:{delete:vi.fn()},touch:vi.fn(),trigger:vi.fn(),finish:vi.fn((f:any,p:any)=>index.pages.set(f.path,p))};const api={index,literal:(value:string)=>{const match=/^(!?)\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/.exec(value);return match?{type:'file',path:match[2],embed:!!match[1],display:match[3],withPath(){return this}}:value},value:{isLink:(value:unknown)=>!!value&&typeof value==='object'&&'withPath' in value},luxon:{DateTime:{fromMillis:(n:number)=>({millis:n})}}};const app:any={plugins:{plugins:{dataview:{api}}},vault:{getFiles:()=>[file],cachedRead:vi.fn(async()=>JSON.stringify(notebook('---\n{"title":"Demo","state":"learning","tags":["Python"]}\n---\nBody'))),on:(name:string,fn:Function)=>{handlers[name]=fn;return name}},metadataCache:{on:(name:string,fn:Function)=>{handlers[name]=fn;return name}},workspace:{onLayoutReady:(fn:Function)=>fn()}};const owner:any={app,registerEvent:vi.fn(),register:vi.fn()};return {file,index,app,owner,handlers}}
 describe('notebook properties',()=>{
+ it('does not resurrect queued files deleted before a scan reaches them',async()=>{
+  const s=setup(),bridge=new NotebookDataviewBridge(s.owner,vi.fn(),parser);
+  const files=Array.from({length:8},(_,i)=>({...s.file,path:`${i}.ipynb`}));
+  s.app.vault.getFiles=()=>files.slice();s.app.vault.getFileByPath=(path:string)=>files.find(file=>file.path===path);
+  const pending=bridge.scan();files.pop();await pending;
+  expect(s.index.pages.size).toBe(7);expect(s.index.pages.has('7.ipynb')).toBe(false);bridge.dispose();
+ });
+ it('bounds simultaneous reads across large vault scans',async()=>{
+  const s=setup(),bridge=new NotebookDataviewBridge(s.owner,vi.fn(),parser);
+  s.app.vault.getFiles=()=>Array.from({length:1000},(_,i)=>({...s.file,path:`${i}.ipynb`}));
+  let active=0,peak=0;
+  s.app.vault.cachedRead=async()=>{peak=Math.max(peak,++active);await Promise.resolve();active--;return JSON.stringify(notebook('---\n{}\n---'))};
+  await bridge.scan();expect(peak).toBeLessThanOrEqual(4);expect(s.index.pages.size).toBe(1000);bridge.dispose();
+ });
+ it('keeps saved properties during an external write and publishes the recovered version once',async()=>{
+  vi.useFakeTimers();
+  const s=setup(),warn=vi.fn(),bridge=new NotebookDataviewBridge(s.owner,warn,parser);
+  try{
+   bridge.start();await bridge.scan();s.index.finish.mockClear();
+   s.app.vault.cachedRead.mockRejectedValue(new Error('file busy'));
+   s.app.vault.read=vi.fn(async()=>JSON.stringify(notebook('---\n{"title":"New"}\n---')));
+   s.handlers.modify(s.file);s.handlers.modify(s.file);
+   await vi.advanceTimersByTimeAsync(150);
+   expect(s.index.pages.get(s.file.path)?.fields.get('title')).toBe('Demo');
+   await vi.runAllTimersAsync();
+   expect(s.index.pages.get(s.file.path)?.fields.get('title')).toBe('New');
+   expect(s.index.finish).toHaveBeenCalledOnce();expect(warn).not.toHaveBeenCalled();
+  }finally{bridge.dispose();vi.useRealTimers()}
+ });
  it('reads only first markdown frontmatter without mutating notebook',()=>{const n=notebook('---\n{"title":"Demo","tags":["Python"]}\n---\nBody');const before=JSON.stringify(n);expect(readNotebookProperties(n,parser)).toEqual({title:'Demo',tags:['Python']});expect(JSON.stringify(n)).toBe(before)});
  it('ignores missing/unclosed yaml and rejects arrays and unsafe keys',()=>{expect(readNotebookProperties(notebook('Body'),parser)).toBeNull();expect(readNotebookProperties(notebook('---\n{}'),parser)).toBeNull();expect(()=>readNotebookProperties(notebook('---\n[]\n---'),parser)).toThrow();expect(()=>readNotebookProperties(notebook('---\n{"nested":{"__proto__":1}}\n---'),parser)).toThrow()});
  it('indexes tags and fields then removes owned entries on dispose',async()=>{const s=setup();const bridge=new NotebookDataviewBridge(s.owner,vi.fn(),parser);bridge.start();await bridge.scan();const p=s.index.pages.get(s.file.path);expect(p.fields.get('title')).toBe('Demo');expect(p.frontmatter.state).toBe('learning');expect([...p.tags]).toEqual(['#Python']);bridge.dispose();expect(s.index.pages.has(s.file.path)).toBe(false)});

@@ -1,4 +1,16 @@
 {
+  "0.8.0": {
+    "zh": [
+      "支持选择本机 Jupyter 内核，包括 IJulia",
+      "新增只读模式、单元格链接和已保存输出嵌入",
+      "改善外部保存时的索引恢复，限制 Dataview 扫描并发"
+    ],
+    "en": [
+      "Choose local Jupyter kernels including IJulia",
+      "Follow external edits in read-only mode, link to cells and embed saved outputs",
+      "Recover from transient indexing failures and limit concurrent Dataview reads"
+    ]
+  },
   "0.7.6": {
     "zh": [
       "修复后台延迟加载的 Notebook 标签页导致环境安装、删除和设置刷新报错的问题",

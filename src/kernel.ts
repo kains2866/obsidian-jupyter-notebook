@@ -19,7 +19,7 @@ export class KernelClient {
   private closed = false;
   private generation = 0;
   private stopping: Promise<void> | null = null;
-  constructor(private bridgePython: string, private kernelPython: string, private bridgePath: string, private cwd?: string) {}
+  constructor(private bridgePython: string, private kernelPython: string, private bridgePath: string, private cwd?: string, private kernelName?: string) {}
 
   async start(): Promise<void> {
     if (this.closed) throw new Error('Kernel client is closed');
@@ -40,7 +40,8 @@ export class KernelClient {
     });
     child.stderr.on('data', chunk => { if (this.process !== child) return; this.diagnostics = (this.diagnostics + String(chunk)).slice(-8192); });
     child.stdout.on('data', chunk => { if (this.process === child) this.receive(String(chunk)); });
-    await this.request('start', { python: this.kernelPython, ...(this.cwd ? { cwd: this.cwd } : {}) });
+    const target = this.kernelName ? {kernelName:this.kernelName} : {python:this.kernelPython};
+    await this.request('start', {...target, ...(this.cwd ? {cwd:this.cwd} : {})}, undefined, this.kernelName ? 120000 : 45000);
   }
 
   execute(code: string, onOutput: (output: Output) => void, onInput?: InputHandler): Promise<{ execution_count: number | null; status: string }> {

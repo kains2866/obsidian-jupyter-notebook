@@ -2,6 +2,7 @@ import {cleanupRecoveryDrafts} from './recovery-drafts';
 import {recoveryCacheDirectory,openRecoveryDirectory} from './recovery-cache';
 import {Plugin,Notice,normalizePath,setTooltip,Platform,FileSystemAdapter,getLanguage,TFolder,TFile} from 'obsidian';
 import {NotebookView,NOTEBOOK_VIEW} from './view';
+import {registerNotebookEmbeds} from './notebook-embed';
 import {DEFAULT_SETTINGS,NotebookSettingsTab,type NotebookSettings,type EnvironmentPickerOptions} from './settings';
 import {newCell,serializeNotebook} from './notebook';
 import {NotebookOutlineBridge} from './notebook-outline';
@@ -57,7 +58,10 @@ export default class NotebookPlugin extends Plugin{
   this.registerView(NOTEBOOK_VIEW,leaf=>new NotebookView(leaf,this));
   this.registerExtensions(['ipynb'],NOTEBOOK_VIEW);
   if(this.pendingUpdateVersion)this.app.workspace.onLayoutReady(()=>{if(!this.isUnloading)this.showUpdateNotice()});
-  this.notebookMetadata=new NotebookMetadataBridge(this,message=>new Notice(this.getTranslator()(message),10000));this.notebookMetadata.start();
+  if(typeof this.registerMarkdownCodeBlockProcessor==='function')registerNotebookEmbeds(this,(text,values)=>this.getTranslator()(text,values));
+  this.notebookMetadata=new NotebookMetadataBridge(this,message=>new Notice(this.getTranslator()(message),10000),(file,text)=>{
+   for(const view of this.notebookViews())if(view.file===file)view.followSavedNotebook(text);
+  });this.notebookMetadata.start();
   if(!Platform.isMobile)new NotebookOutlineBridge(this,path=>this.notebookMetadata?.get(path),{source:view=>view instanceof NotebookView?view.getOutlineNotebook():undefined,parse:(notebook,previous)=>this.notebookMetadata?.metadataForNotebook(notebook,previous)??Promise.resolve(undefined)}).start();
   new NotebookDataviewBridge(this,message=>new Notice(this.getTranslator()(message),10000)).start();
   if(!Platform.isMobile)this.addSettingTab(new NotebookSettingsTab(this.app,this));

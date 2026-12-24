@@ -1,6 +1,7 @@
 import {TFile,type CachedMetadata,type Plugin,type Reference} from 'obsidian';
 import {parseNotebook,assertUnchanged,type Notebook} from './notebook';
 import {NotebookLinkUpdates} from './notebook-rename';
+import {NotebookIndexRefresh} from './notebook-index-refresh';
 import type {NotebookSession} from './session';
 import {NotebookSearchBridge} from './notebook-search';
 import {projectNotebookMarkdown,mergeNotebookMetadata,type NotebookMarkdownDocument} from './notebook-markdown';
@@ -38,16 +39,19 @@ const isNotebook=(file:{path:string})=>file.path.toLowerCase().endsWith('.ipynb'
 function references(cache:CachedMetadata):Ref[]{return [...(cache.frontmatterLinks??[]),...(cache.links??[]),...(cache.embeds??[])]}
 /** A runtime-only view of saved Notebook Markdown. Never changes core cache hashes or file bytes. */
 export class NotebookMetadataBridge {
- private entries=new Map<string,Entry>();private versions=new Map<string,number>();
+ private entries=new Map<string,Entry>();private refreshes=new NotebookIndexRefresh();
  private cache?:NativeCache;private disposed=false;private installed=false;private restore:(()=>void)[]=[];
  private linkUpdates=new NotebookLinkUpdates();
  private warned=false;private search?:NotebookSearchBridge;
- constructor(private owner:Plugin,private warn:(message:string)=>void){}
+ constructor(private owner:Plugin,private warn:(message:string)=>void,private onSaved?:(file:TFile,text:string)=>void){}
  get(path:string):NotebookMetadataEntry|undefined{return this.entries.get(path)}
  start():boolean{
   if(this.installed)return true;if(this.disposed)return false;
   const candidate:unknown=this.owner.app.metadataCache,vault:unknown=this.owner.app.vault;
-  if(!record(candidate)||!record(vault)||!['getCache','getCachedFiles','iterateFileCache','computeMetadataAsync','getFirstLinkpathDest','trigger'].every(key=>typeof candidate[key]==='function')||!record(candidate.linkUpdaters)||candidate.linkUpdaters.ipynb!==undefined||!record(candidate.resolvedLinks)||!record(candidate.unresolvedLinks)||typeof vault.generateFiles!=='function'){
+  if(!record(candidate)||!record(vault)||
+   !['generateFiles','cachedRead','getFiles','on'].every(key=>typeof vault[key]==='function')||
+   !['getCache','getCachedFiles','iterateFileCache','computeMetadataAsync','getFirstLinkpathDest','trigger','on'].every(key=>typeof candidate[key]==='function')||
+   !record(candidate.linkUpdaters)||candidate.linkUpdaters.ipynb!==undefined||!record(candidate.resolvedLinks)||!record(candidate.unresolvedLinks)){
    this.incompatible();return false;
   }
   const cache=this.cache=candidate as unknown as NativeCache;const nativeVault=vault as unknown as NativeVault;
@@ -71,7 +75,7 @@ export class NotebookMetadataBridge {
    this.search=new NotebookSearchBridge(this.owner,path=>this.get(path));this.search.start();
    const {vault:files,workspace,metadataCache}=this.owner.app;
    this.owner.registerEvent(files.on('create',file=>{if(file instanceof TFile&&isNotebook(file))void this.refresh(file);else this.resolveAll()}));
-   this.owner.registerEvent(files.on('modify',file=>{if(file instanceof TFile&&isNotebook(file))void this.refresh(file)}));
+   this.owner.registerEvent(files.on('modify',file=>{if(file instanceof TFile&&isNotebook(file))void this.refresh(file,true)}));
    this.owner.registerEvent(files.on('delete',file=>{this.remove(file.path);this.resolveAll()}));
    this.owner.registerEvent(files.on('rename',(file,oldPath)=>{this.remove(oldPath);if(file instanceof TFile&&isNotebook(file))void this.refresh(file);this.resolveAll()}));
    this.owner.registerEvent(metadataCache.on('resolve',file=>{if(!isNotebook(file))this.resolveAll()}));
@@ -117,17 +121,32 @@ export class NotebookMetadataBridge {
   }
   return {document,cache:mergeNotebookMetadata(document,caches),parsed};
  }
- async refresh(file:TFile):Promise<void>{
+ async refresh(file:TFile,debounce=false):Promise<void>{
   if(this.disposed||!this.installed||!isNotebook(file))return;
-  const path=file.path,version=(this.versions.get(path)??0)+1;this.versions.set(path,version);
-  try{
-   const savedText=await this.owner.app.vault.cachedRead(file);const notebook=parseNotebook(savedText);const result=await this.metadataForNotebook(notebook,this.entries.get(path));
-   if(!result||this.disposed||file.path!==path||this.versions.get(path)!==version)return;
-   const old=this.entries.get(path),native=this.cache!;
-   const entry:Entry={...result,savedText,resolved:{},unresolved:{},previousResolved:old?old.previousResolved:native.resolvedLinks[path],previousUnresolved:old?old.previousUnresolved:native.unresolvedLinks[path]};
-   this.entries.set(path,entry);this.resolve(path,entry);
-   native.trigger('changed',file,result.document.text,result.cache);native.trigger('resolve',file);native.trigger('resolved');this.search?.refresh();
-  }catch(error){if(this.disposed||this.versions.get(path)!==version)return;this.remove(path);console.error('[Jupyter Notebook] Markdown index failed',path,error);this.warn('Notebook Markdown 索引失败，已跳过此文件；原文件未修改。')}
+  const path=file.path;
+  await this.refreshes.run(this.owner.app.vault,file,debounce,
+   async(notebook,savedText)=>({savedText,result:await this.metadataForNotebook(notebook,this.entries.get(path))}),
+   ({savedText,result})=>{
+    if(!result)return;
+    const old=this.entries.get(path),native=this.cache!;
+    const entry:Entry={
+     ...result,savedText,resolved:{},unresolved:{},
+     previousResolved:old?old.previousResolved:native.resolvedLinks[path],
+     previousUnresolved:old?old.previousUnresolved:native.unresolvedLinks[path],
+    };
+    this.entries.set(path,entry);
+    this.resolve(path,entry);
+    native.trigger('changed',file,result.document.text,result.cache);
+    native.trigger('resolve',file);
+    native.trigger('resolved');
+    this.search?.refresh();
+    // A closing or partially loaded view must never invalidate a published index.
+    try{this.onSaved?.(file,savedText)}catch(error){console.error('[Jupyter Notebook] Read-only refresh failed',path,error)}
+   },(error,notify)=>{
+    this.clearEntry(path);
+    console.error('[Jupyter Notebook] Markdown index failed',path,error);
+    if(notify)this.warn('Notebook Markdown 索引失败，已跳过此文件；原文件未修改。');
+   });
  }
  private resolve(path:string,entry:Entry):void{
   const native=this.cache;if(!native)return;
@@ -141,9 +160,12 @@ export class NotebookMetadataBridge {
  private resolveAll():void{if(this.disposed||!this.cache)return;for(const [path,entry]of this.entries)this.resolve(path,entry);if(this.entries.size)this.cache.trigger('resolved')}
  private remove(path:string):void{
   if(!isNotebook({path})&&!this.entries.has(path))return;
-  this.versions.set(path,(this.versions.get(path)??0)+1);const entry=this.entries.get(path);this.entries.delete(path);const native=this.cache;if(!entry||!native)return;
+  this.refreshes.remove(path);this.clearEntry(path);
+ }
+ private clearEntry(path:string):void{
+  const entry=this.entries.get(path);this.entries.delete(path);const native=this.cache;if(!entry||!native)return;
   if(native.resolvedLinks[path]===entry.resolved){if(entry.previousResolved)native.resolvedLinks[path]=entry.previousResolved;else delete native.resolvedLinks[path]}
   if(native.unresolvedLinks[path]===entry.unresolved){if(entry.previousUnresolved)native.unresolvedLinks[path]=entry.previousUnresolved;else delete native.unresolvedLinks[path]}
  }
- dispose():void{if(this.disposed)return;this.disposed=true;this.search?.dispose();for(const path of this.entries.keys())this.remove(path);for(const restore of this.restore.reverse())restore();this.restore=[];this.versions.clear();this.installed=false}
+ dispose():void{if(this.disposed)return;this.disposed=true;this.refreshes.dispose();this.search?.dispose();for(const path of this.entries.keys())this.clearEntry(path);for(const restore of this.restore.reverse())restore();this.restore=[];this.installed=false}
 }

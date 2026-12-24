@@ -6,6 +6,11 @@ test('a missing bridge interpreter rejects start and closes safely', async () =>
   await client.close();
 });
 import { resolve } from 'node:path';
+test('an unknown explicit kernelspec never falls back to Python',async()=>{
+ const python=resolve('.venv/bin/python');
+ const client=new KernelClient(python,python,resolve('python/kernel_bridge.py'),undefined,'missing-test-spec');
+ try{await expect(client.start()).rejects.toThrow(/missing-test-spec/)}finally{await client.close()}
+});
 test('client streams real kernel output, shares variables, and interrupts execution', async () => {
   const python = resolve('.venv/bin/python');
   const client = new KernelClient(python, python, resolve('python/kernel_bridge.py'), resolve('.'));

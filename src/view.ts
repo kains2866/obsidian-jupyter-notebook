@@ -7,6 +7,8 @@ import {createExportHtmlSanitizer,exportNotebookHtml,exportRasterDataUri,isExpor
 import {decodeNotebookAttachment} from './notebook-attachments';
 import {bindNotebookAttachments,sanitizeNotebookSvg,type AttachmentError} from './notebook-attachments';
 import {resolveNotebookNavigation} from './notebook-navigation';
+import {cellReference,locateCell} from './cell-reference';
+import type {KernelChoice} from './kernel-picker';
 import {projectNotebookMarkdown} from './notebook-markdown';
 import {IncrementalImportChecker} from './import-check';
 import {RecoveryDrafts,recoveryHash,type RecoveryDraft} from './recovery-drafts';
@@ -37,6 +39,8 @@ export class NotebookView extends FileView{
  private kernel?:KernelClient;private starting?:Promise<KernelClient>;
  private loadedNotebook?:Notebook;private trustedSession=false;private lastExecution?:'success'|'error';private lastExecutionCode?:string;
  private kernelPython:string;
+ private namedKernel?:KernelChoice;
+ private readOnly=false;
  private kernelBridgePython?:string;
  private confirmingRestart=false;
  private closing=false;private disposed=false;private executingCell=false;private runAllActive=false;private stopAll=false;
@@ -55,6 +59,7 @@ export class NotebookView extends FileView{
  getIcon():string{return 'notebook-pen'}
  getOutlineNotebook():Notebook|undefined{return !this.disposed&&!this.loadingNotebook?this.session?.notebook:undefined}
  async onLoadFile(file:TFile):Promise<void>{
+  this.namedKernel=undefined;this.readOnly=false;
   if(this.jsonSource?.dirty){const wasLoading=this.loadingNotebook;this.loadingNotebook=true;try{await this.flushRecovery(true)}catch(error){this.loadingNotebook=wasLoading;throw error}}
   this.disposed=false;this.loadingNotebook=true;this.navigationGeneration++;this.importSources=[];this.importChecker.clear();
   const loadGeneration=++this.fileLoadGeneration;
@@ -69,6 +74,11 @@ export class NotebookView extends FileView{
   const session=this.session,editor=this.editor,state=this.pendingNavigation;
   if(this.disposed||this.loadingNotebook||!session||!editor||state===undefined)return;
   const generation=this.navigationGeneration,notebook=session.notebook;
+  if(state&&typeof state==='object'&&'subpath' in state&&typeof state.subpath==='string'&&/^#cell(?:-index)?=/.test(state.subpath)){
+   const index=locateCell(notebook.cells,state.subpath);this.pendingNavigation=undefined;
+   if(index===undefined)editor.showMessage(this.t('找不到单元格。'));else editor.revealReference(index);
+   return;
+  }
   const saved=this.file?this.plugin.notebookMetadata?.get(this.file.path):undefined;
   const projection=projectNotebookMarkdown(notebook);
   try{
@@ -87,17 +97,20 @@ export class NotebookView extends FileView{
   this.propertiesEditor?.destroy();this.propertiesEditor=undefined;this.propertiesSource=undefined;
   this.editor?.destroy();this.clearMarkdown();
   this.editor=new NotebookEditor(this.contentEl,session,{
-   jsonSource:this.jsonSource,jsonBlocked:()=>this.jsonBlocked(),jsonChanged:()=>{this.scheduleRecovery();this.syncProperties(session)},
+   jsonSource:this.readOnly?undefined:this.jsonSource,jsonBlocked:()=>this.jsonBlocked(),jsonChanged:()=>{this.scheduleRecovery();this.syncProperties(session)},
    translate:this.t,confirm:(title,message)=>confirm(this.app,title,message,this.t),
    notebookChanged:()=>{this.scheduleImportCheck();this.syncProperties(session);this.app.workspace.trigger?.('native-ipynb-outline-change',this)},retryImports:()=>this.scheduleImportCheck(true),installImport:module=>this.openDependencyManager(module),externalKernel:()=>this.isExternalKernel(),
    codeBackground:this.plugin.settings.codeBackground,executionActive:()=>this.executingCell||this.runAllActive,
-   readOnly:Platform.isMobile,save:()=>this.save(),saveCopy:()=>this.saveCopy(),exportNotebook:format=>this.exportNotebook(format),reload:()=>this.reload(),
+   readOnly:Platform.isMobile||this.readOnly,save:()=>this.save(),saveCopy:()=>this.saveCopy(),exportNotebook:format=>this.exportNotebook(format),reload:()=>this.reload(),
+   toggleReadOnly:Platform.isMobile?undefined:()=>this.toggleReadOnly(),
+   namedKernel:!!this.namedKernel,chooseKernel:()=>this.chooseKernel(),
+   copyReference:(index,embed)=>this.copyReference(index,embed),
    run:index=>this.run(index),runAll:()=>this.runAll(),interrupt:()=>this.interrupt(),restart:()=>this.restart(),
    kernelState:()=>this.starting?'starting':this.kernel?.isAlive===false?'stopped':this.session?.running?'busy':this.kernel?'idle':'stopped',lastExecution:()=>this.kernel?.isAlive===false&&this.lastExecution!=='error'?undefined:this.lastExecution&&this.lastExecutionCode!==undefined&&this.lastExecutionCode!==JSON.stringify(session.notebook.cells.filter(cell=>cell.cell_type==='code').map(sourceText))?'modified':this.lastExecution,clearVariables:()=>this.restart(true),
-   environment:()=>environmentName(this.kernelPython,this.t),chooseEnvironment:()=>this.chooseEnvironment(),
+   environment:()=>this.namedKernel?.label??environmentName(this.kernelPython,this.t),chooseEnvironment:()=>this.chooseEnvironment(),
    sanitize:html=>sanitizeHTMLToDom(html),clearMarkdown:()=>this.clearMarkdown(),disposeMarkdown:parent=>this.disposeMarkdown(parent),
    markdown:(text,parent,cell)=>this.renderNotebookMarkdown(session,text,parent,cell),
-   properties:parent=>{
+   properties:this.readOnly?undefined:parent=>{
     this.propertiesEditor=new NotebookPropertiesEditor(this.app,this.leaf,this,parent,{
      getFile:()=>this.file,translate:this.t,focus:()=>this.editor?.focusCell(0),error:error=>this.editor?.showMessage(this.t(String(error))),
      change:properties=>{this.guardPropertyChange(session);const next=updateNotebookProperties(session.notebook,properties);if(next!==session.notebook)this.editor?.applyProperties(next)},
@@ -111,7 +124,41 @@ export class NotebookView extends FileView{
   const changed=session.onChange;session.onChange=()=>{changed();this.scheduleRecovery()};
   this.scheduleImportCheck(true);
  }
- private jsonBlocked():boolean{return this.closing||this.loadingNotebook||Platform.isMobile||!!this.starting||this.runAllActive||!!this.session?.running||!!this.session?.busy||!!this.session?.linkRenameActive}
+ private jsonBlocked():boolean{return this.closing||this.loadingNotebook||Platform.isMobile||this.readOnly||!!this.starting||this.runAllActive||!!this.session?.running||!!this.session?.busy||!!this.session?.linkRenameActive}
+ private async copyReference(index:number,embed:boolean):Promise<void>{
+  if(!this.file||!this.session)return;
+  if(this.session.dirty)throw new Error(this.t('请先保存 Notebook。'));
+  const ref=cellReference(this.session.notebook.cells,index),path=this.file.path+ref;
+  await navigator.clipboard.writeText(embed?'```ipynb\n'+path+'\n```':`[[${path}]]`);
+  new Notice(this.t(ref.startsWith('#cell-index=')?'已复制序号引用，调整顺序后请更新引用。':'已复制引用。'));
+ }
+ private async toggleReadOnly():Promise<void>{
+  const session=this.session,file=this.file,previous=this.readOnly;
+  if(!session||!file||this.disposed)return;
+  const check=()=>{
+   if(session.dirty||this.jsonSource?.dirty)throw new Error(this.t('请先保存 Notebook。'));
+   if(this.loadingNotebook||session.running||session.busy||this.runAllActive||this.starting||this.jsonSource?.active||this.confirmingRestart||session.linkRenameActive)throw new Error(this.t('正在切换内核或加载文件，请稍后重试。'));
+  };
+  check();
+  const text=previous?session.savedText:await this.app.vault.read(file);
+  if(this.disposed||file!==this.file||session!==this.session||this.readOnly!==previous)return;
+  check();
+  this.readOnly=!previous;
+  try{
+   if(text!==session.savedText)this.followSavedNotebook(text);
+   else this.rebuildEditor(session);
+  }catch(error){this.readOnly=previous;throw error}
+ }
+ private rebuildEditor(session:NotebookSession):void{
+  const scroll=this.contentEl.scrollTop,state=this.editor?.captureState?.();
+  this.createEditor(session,state);this.contentEl.scrollTop=scroll;
+ }
+ followSavedNotebook(text:string):void{
+  if(!this.readOnly||this.disposed||this.loadingNotebook||!this.session||this.session.dirty||this.session.savedText===text)return;
+  const scroll=this.contentEl.scrollTop;
+  this.loadNotebook(text);this.recoveryBaseline=recoveryHash(text);
+  this.contentEl.scrollTop=scroll;
+ }
  private guardJson():void{if(this.jsonSource?.active)throw new Error(this.t('JSON 视图中不能运行或修改单元格，请先返回 Notebook 视图。'))}
  private applyJsonSource():void{if(this.jsonSource?.active){if(this.editor?.applyJsonSource)this.editor.applyJsonSource();else this.jsonSource.apply()}}
  private guardPropertyChange(session:NotebookSession):void{
@@ -222,6 +269,7 @@ export class NotebookView extends FileView{
   new Notice(this.t('输出已保存：{path}',{path}));
  }
  private scheduleImportCheck(force=false):void{
+  if(this.readOnly||this.namedKernel){window.clearTimeout(this.importTimer);this.importController?.abort();this.importGeneration++;return}
   if(Platform.isMobile||this.disposed||!this.session)return;
   const cells=this.session.notebook.cells.filter(cell=>cell.cell_type==='code').map(cell=>{
    if(typeof cell.source==='string')return cell.source;
@@ -280,7 +328,11 @@ export class NotebookView extends FileView{
    else void this.app.workspace.openLinkText(link,this.file?.path??'',event.metaKey||event.ctrlKey).catch(error=>this.editor?.showMessage(String(error)));
   },true);
  }
- refreshPreferences():void{const session=this.session;if(!session||this.disposed)return;const scroll=this.contentEl.scrollTop;const state=this.editor?.captureState?.();session.configureOutputOptions(this.plugin.settings.outputOptions);this.createEditor(session,state);this.contentEl.scrollTop=scroll}
+ refreshPreferences():void{
+  const session=this.session;if(!session||this.disposed)return;
+  session.configureOutputOptions(this.plugin.settings.outputOptions);
+  this.rebuildEditor(session);
+ }
  async prepareEnvironmentRemoval(python:string):Promise<boolean>{
   if(![this.kernelPython,this.kernelBridgePython??this.plugin.settings.bridgePython].some(path=>belongsToEnvironmentDirectory(path,python)))return true;
   if(this.session?.running||this.session?.busy||this.runAllActive||this.starting||this.confirmingRestart||this.removalUnlock)return false;
@@ -292,7 +344,10 @@ export class NotebookView extends FileView{
  private guardRemoval():void{if(this.plugin.environmentRemovalActive)throw new Error(this.t('正在卸载运行环境，请稍后重试。'))}
  private disposeMarkdown(parent:HTMLElement):void{this.markdownAttachments.get(parent)?.();this.markdownAttachments.delete(parent);const child=this.markdownHosts.get(parent);if(!child)return;this.markdownHosts.delete(parent);this.markdownChildren=this.markdownChildren.filter(item=>item!==child);this.removeChild(child)}
  private clearMarkdown():void{for(const dispose of this.markdownAttachments.values())dispose();this.markdownAttachments.clear();for(const c of this.markdownChildren)this.removeChild(c);this.markdownChildren=[];this.markdownHosts.clear()}
- private requireDesktop():void{if(Platform.isMobile)throw new Error(this.t('手机端只读，Python 与编辑功能仅在电脑端提供。'))}
+ private requireDesktop():void{
+  if(this.readOnly)throw new Error(this.t('只读模式'));
+  if(Platform.isMobile)throw new Error(this.t('手机端只读，Python 与编辑功能仅在电脑端提供。'));
+ }
  async save():Promise<void>{
   this.requireDesktop();this.applyJsonSource();await this.saveCanonical();
  }
@@ -343,7 +398,7 @@ export class NotebookView extends FileView{
   this.guardRemoval();
   if(this.kernel?.isAlive===false){await this.kernel.close();this.kernel=undefined;this.lastExecution=undefined}
   if(this.kernel)return this.kernel;if(this.starting)return this.starting;
-  if(!this.plugin.settings.bridgePython||!this.kernelPython)throw new Error(this.t('请在插件设置中指定桥接 Python 和运行 Python。'));
+  if(!this.plugin.settings.bridgePython||(!this.kernelPython&&!this.namedKernel))throw new Error(this.t('请在插件设置中指定桥接 Python 和运行 Python。'));
   const adapter=this.app.vault.adapter;
   if(!(adapter instanceof FileSystemAdapter))throw new Error(this.t('Notebook 运行需要桌面端本地文件系统。'));
   this.starting=(async()=>{
@@ -353,11 +408,11 @@ export class NotebookView extends FileView{
     const {ensurePythonScripts}=await import('./script-assets');
     const {bridge}=await ensurePythonScripts(adapter.getFullPath(`${this.app.vault.configDir}/plugins/${this.plugin.manifest.id}`));
     this.kernelBridgePython=this.plugin.settings.bridgePython;
-    client=new KernelClient(this.kernelBridgePython,this.kernelPython,bridge,this.projectDir());
+    client=new KernelClient(this.kernelBridgePython,this.kernelPython,bridge,this.projectDir(),this.namedKernel?.name);
     client.onStateChange=()=>{if(this.kernel===client&&!client?.isAlive&&this.lastExecution!=='error')this.lastExecution=undefined;if(!this.disposed)this.editor?.refresh?.()};
     await client.start();if(this.disposed){await client.close();throw new Error(this.t('Notebook 已关闭。'))}
     this.kernel=client;return client;
-   }catch(error){await client?.close().catch(()=>{});throw new Error(this.t('无法启动 Python 内核：{error}',{error:this.t(error instanceof Error?error.message:String(error))})+'\n'+this.t('请检查桥接环境已安装 jupyter_client，运行环境已安装 ipykernel。'))}
+   }catch(error){await client?.close().catch(()=>{});if(this.namedKernel)throw error;throw new Error(this.t('无法启动 Python 内核：{error}',{error:this.t(error instanceof Error?error.message:String(error))})+'\n'+this.t('请检查桥接环境已安装 jupyter_client，运行环境已安装 ipykernel。'))}
    finally{this.starting=undefined;this.editor?.refresh?.()}
   })();
   this.editor?.refresh?.();return this.starting;
@@ -385,7 +440,7 @@ export class NotebookView extends FileView{
     return this.editor?.requestInput(request,signal)??null;
    })});
    if(!this.disposed&&this.session===session){this.lastExecution=result==='ok'?'success':'error';this.lastExecutionCode=codeSnapshot;this.editor?.refresh?.()}
-   if(missing&&!this.disposed&&this.session===session)this.editor?.showDependencyNotice(missing,this.isExternalKernel(),()=>this.openDependencyManager(missing?.split('.')[0]),()=>this.chooseEnvironment());
+   if(!this.namedKernel&&missing&&!this.disposed&&this.session===session)this.editor?.showDependencyNotice(missing,this.isExternalKernel(),()=>this.openDependencyManager(missing?.split('.')[0]),()=>this.chooseEnvironment());
    return result;
   }catch(error){if(executionStarted&&!this.disposed&&this.session===session){this.lastExecution='error';this.lastExecutionCode=codeSnapshot}throw error}
   finally{this.executingCell=false;unlock();this.editor?.refresh?.()}
@@ -429,13 +484,42 @@ export class NotebookView extends FileView{
   if(session.busy||this.starting||this.confirmingRestart)throw new Error(this.t('正在切换内核或加载文件，请稍后重试。'));
   this.confirmingRestart=true;let unlock:(()=>void)|undefined;
   try{
-   if(!await confirm(this.app,this.t(clearVariables?'清理运行变量':'重启 Python 内核'),this.t(clearVariables?'将通过重启内核清除所有运行变量；代码和已有输出保留。':'重启将清除所有内存变量。'),this.t))return;
+   if(!await confirm(this.app,this.t(clearVariables?'清理运行变量':this.namedKernel?'重启内核':'重启 Python 内核'),this.t(clearVariables?'将通过重启内核清除所有运行变量；代码和已有输出保留。':'重启将清除所有内存变量。'),this.t))return;
    if(this.disposed||this.session!==session||this.kernelPython!==python)throw new Error(this.t('Notebook 或运行环境已切换。'));
    if(session.busy||this.starting)throw new Error(this.t('正在切换内核或加载文件，请稍后重试。'));
    if(clearVariables&&(session.running||this.runAllActive))throw new Error(this.t('请先中断运行，再清理变量。'));
    unlock=session.lock();this.stopAll=true;this.lastExecution=undefined;
    if(this.kernel){if(session.running)await this.kernel.interrupt();await this.kernel.restart()}else await this.getKernel();
   }finally{unlock?.();this.confirmingRestart=false;this.editor?.refresh?.()}
+ }
+ private async chooseKernel():Promise<void>{
+  this.requireDesktop();this.guardJson();this.guardRemoval();
+  const python=this.plugin.settings.bridgePython,session=this.session;
+  if(!python)throw new Error(this.t('请先选择已安装 jupyter_client 的 Python 环境。'));
+  const {listKernels,pickKernel}=await import('./kernel-picker');
+  const rows=await listKernels(python);
+  if(this.disposed||this.session!==session)return;
+  if(!rows.length)throw new Error(this.t('未找到本机 Jupyter 内核。'));
+  pickKernel(this.app,rows,this.t,choice=>{
+   if(!this.disposed&&this.session===session&&python===this.plugin.settings.bridgePython)void this.editor?.perform(()=>this.useKernel(choice));
+  });
+ }
+ private async useKernel(choice:KernelChoice):Promise<void>{
+  const session=this.session;
+  if(!session||this.disposed||this.namedKernel?.name===choice.name)return;
+  const check=()=>{
+   this.requireDesktop();this.guardRemoval();this.guardJson();
+   if(this.disposed||session!==this.session||session.running||session.busy||this.runAllActive||this.starting||this.confirmingRestart)throw new Error(this.t('请等待当前运行结束后再切换环境。'));
+  };
+  check();
+  if(!await confirm(this.app,this.t('选择 Jupyter 内核'),this.t('使用本机内核 {name} 将关闭当前内核并清除变量。仅选择可信的内核。',{name:choice.name}),this.t))return;
+  check();const unlock=session.lock();
+  try{
+   await this.kernel?.close();
+   if(this.disposed||session!==this.session)return;
+   this.kernel=undefined;this.lastExecution=undefined;this.trustedSession=false;
+   this.namedKernel=choice;this.rebuildEditor(session);
+  }finally{unlock();this.editor?.refresh()}
  }
  private async chooseEnvironment():Promise<void>{
   this.requireDesktop();
@@ -463,7 +547,9 @@ export class NotebookView extends FileView{
     const previous=this.plugin.settings;
     this.plugin.settings={...previous,kernelPython:environment.python,...(useAsBridge?{bridgePython:environment.python}:{})};
     try{await this.plugin.saveSettings()}catch(error){this.plugin.settings=previous;throw error}
-    this.kernelPython=environment.python;this.editor?.refresh();this.scheduleImportCheck(true);return true;
+    this.kernelPython=environment.python;
+    if(this.namedKernel&&session){this.namedKernel=undefined;this.trustedSession=false;this.rebuildEditor(session)}
+    this.editor?.refresh();this.scheduleImportCheck(true);return true;
    }finally{unlock?.()}
   };
   await EnvironmentPicker.show(this.app,this.kernelPython,this.projectDir(),environment=>apply(environment),{

@@ -14,6 +14,36 @@ import {FileSystemAdapter} from 'obsidian';
 const data=JSON.stringify({nbformat:4,nbformat_minor:5,metadata:{},cells:[{id:'one',cell_type:'code',source:'42',metadata:{},outputs:[],execution_count:null}]});
 function setup(){let disk=data;const app:any={workspace:{trigger:vi.fn()},vault:{adapter:new FileSystemAdapter(),configDir:'.obsidian',read:vi.fn(async()=>disk),process:vi.fn(async(_:unknown,fn:(v:string)=>string)=>{disk=fn(disk)}),create:vi.fn(async()=>{})}};const plugin:any={deviceId:'test-device',saveSettings:vi.fn(async()=>{}),vaultRoot:()=>'/tmp',settings:{vaultId:'test-vault',bridgePython:'python',kernelPython:'python'},manifest:{id:'obsidian-ipynb'}};const view:any=new NotebookView({app} as any,plugin);view.file={basename:'测试',path:'测试.ipynb'};view.session=new NotebookSession(data);return {view,app}}
 describe('Obsidian 视图生命周期',()=>{
+ it('enters read-only with the latest saved version and keeps edits made during the read',async()=>{
+  const {view,app}=setup();await view.onLoadFile(view.file);
+  app.vault.read.mockResolvedValueOnce(data.replace('42','55'));
+  await view.toggleReadOnly();expect(view.session.notebook.cells[0].source).toBe('55');
+  await view.toggleReadOnly();
+  const pending=view.toggleReadOnly();view.session.change(editCell(view.session.notebook,0,{source:'keep'}));
+  await expect(pending).rejects.toThrow();expect(view.session.notebook.cells[0].source).toBe('keep');expect(view.readOnly).toBe(false);
+ });
+ it('routes a code cell id directly without passing it to the Markdown resolver',async()=>{
+  const {view}=setup();await view.onLoadFile(view.file);view.editor.revealReference=vi.fn();
+  view.pendingNavigation={subpath:'#cell=one'};await view.navigatePending();expect(view.editor.revealReference).toHaveBeenCalledWith(0);
+ });
+ it('read-only mode blocks saves, code execution and property edits and follows external saves',async()=>{
+  const {view,app}=setup();await view.onLoadFile(view.file);
+  await view.toggleReadOnly();expect(view.editor.actions.readOnly).toBe(true);
+  await expect(view.save()).rejects.toThrow();await expect(view.run(0)).rejects.toThrow();
+  expect(()=>view.guardPropertyChange(view.session)).toThrow();expect(app.vault.process).not.toHaveBeenCalled();
+  view.followSavedNotebook(data.replace('42','123'));expect(view.session.notebook.cells[0].source).toBe('123');
+  await view.toggleReadOnly();expect(view.editor.actions.readOnly).toBe(false);
+  view.followSavedNotebook(data);expect(view.session.notebook.cells[0].source).toBe('123');
+  view.session.change(editCell(view.session.notebook,0,{source:'draft'}));
+  await expect(view.toggleReadOnly()).rejects.toThrow();expect(view.session.dirty).toBe(true);
+ });
+ it('named kernels skip Python imports and are reset by selecting a Python environment',async()=>{
+  const {view}=setup();await view.onLoadFile(view.file);
+  await view.useKernel({name:'julia',label:'Julia'});
+  expect(view.editor.actions.environment()).toBe('Julia');expect(view.importController?.signal.aborted??true).toBe(true);
+  picker.show.mockImplementationOnce(async(_app,_current,_dir,choose)=>choose({python:'other'}));
+  await view.chooseEnvironment();expect(view.namedKernel).toBeUndefined();
+ });
  it('启动内核期间禁止结构编辑与重新加载',async()=>{const {view}=setup();let ready:any;const wait=new Promise(r=>{ready=r});view.getKernel=()=>wait;const run=view.run(0);expect(()=>view.session.structure(insertCell(view.session.notebook,1,newCell('code')))).toThrow();await expect(view.reload()).rejects.toThrow();ready({execute:async()=>({status:'ok',execution_count:1})});await run});
  it('内核关闭失败仍保存未保存编辑',async()=>{const {view,app}=setup();view.session.change(editCell(view.session.notebook,0,{source:'edited'}));view.kernel={close:async()=>{throw new Error('close failed')}};await view.onClose();expect(app.vault.process).toHaveBeenCalled();expect(app.vault.create).not.toHaveBeenCalled()});
  it('保存冲突时关闭前写恢复副本',async()=>{const {view,app}=setup();view.session.change(editCell(view.session.notebook,0,{source:'edited'}));app.vault.read=async()=>data+' ';await view.onClose();expect(app.vault.create).toHaveBeenCalled();expect(app.vault.process).not.toHaveBeenCalled()});

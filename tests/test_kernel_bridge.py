@@ -9,6 +9,31 @@ import tempfile
 import os
 from pathlib import Path
 
+class NamedKernelTest(unittest.TestCase):
+    def test_explicit_registered_kernel(self):
+        with tempfile.TemporaryDirectory() as root:
+            spec = Path(root) / 'kernels' / 'fixture'
+            spec.mkdir(parents=True)
+            (spec / 'kernel.json').write_text(json.dumps(dict(
+                argv=[sys.executable, '-m', 'ipykernel_launcher', '-f', '{connection_file}'],
+                display_name='Fixture', language='python', env={'IPYNB_TEST_SPEC': 'selected'})))
+            messages = [dict(id='1', op='start', kernelName='fixture'),
+                        dict(id='2', op='execute', code="import os; print(os.environ['IPYNB_TEST_SPEC'])"),
+                        dict(id='3', op='shutdown')]
+            with subprocess.Popen([sys.executable, str(Path(__file__).parents[1] / 'python/kernel_bridge.py')],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                    env={**os.environ, 'JUPYTER_PATH':root}) as proc:
+                proc.stdin.write(''.join(json.dumps(m)+'\n' for m in messages))
+                proc.stdin.flush()
+                try:
+                    proc.wait(timeout=45)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                events = [json.loads(line) for line in proc.stdout]
+            self.assertEqual(events[0]['event'], 'ready', events)
+            self.assertTrue(any('selected' in e.get('output', {}).get('text','') for e in events))
+
 class BridgeTest(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()

@@ -101,6 +101,7 @@ export const errorTranslations:Record<string,string>={
 };
 /** Explicit reverse mapping for errors originally authored in English. */
 export const englishErrorTranslations:Record<string,string>={
+ 'Invalid kernelspec catalog':'内核列表格式无效。',
  'Python helper directory must be a regular directory':'Python 辅助脚本目录必须是普通目录。',
  'Python helper must be a regular file':'Python 辅助脚本必须是普通文件。',
  'Request canceled':'请求已取消。','No Python interpreter selected':'尚未选择 Python 解释器。',

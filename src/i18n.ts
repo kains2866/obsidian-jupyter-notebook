@@ -9,6 +9,14 @@ import {outputTranslations} from './output-translations';
 export type LanguageSetting='auto'|'zh'|'en';
 export type Translator=(text:string,values?:Record<string,string|number>)=>string;
 const common:Record<string,string>={
+ '选择':'Select',
+ '只读模式':'Read-only mode','返回编辑':'Return to editing','复制单元格链接':'Copy cell link','复制输出嵌入':'Copy output embed',
+ '请先保存 Notebook。':'Save the notebook first.','已复制引用。':'Reference copied.','已复制序号引用，调整顺序后请更新引用。':'Copied a positional reference. Update it if you reorder cells.',
+ '找不到 Notebook 或引用格式无效。':'Notebook not found or invalid reference.','找不到单元格。':'Cell not found.',
+ '没有已保存的输出。':'No saved output.','无法读取 Notebook 输出。':'Could not read notebook output.',
+ '选择 Jupyter 内核':'Choose Jupyter kernel','请先选择已安装 jupyter_client 的 Python 环境。':'First select a Python environment with jupyter_client installed.',
+ '未找到本机 Jupyter 内核。':'No local Jupyter kernels found.',
+ '使用本机内核 {name} 将关闭当前内核并清除变量。仅选择可信的内核。':'Using local kernel {name} will close the current kernel and clear variables. Only select a trusted kernel.',
  '公式预览':'Formula preview','没有完整的公式':'No complete formulas',
  '查找单元格源文本':'Find in cell sources','未找到匹配':'No matches found',
  '代码区背景':'Code area background','使用主题背景区分代码内容和输出。':'Use the theme background to distinguish code from output.',

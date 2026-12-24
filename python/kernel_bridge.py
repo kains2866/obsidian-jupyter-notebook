@@ -7,6 +7,7 @@ import sys
 import threading
 import uuid
 from jupyter_client import KernelManager
+from jupyter_client.kernelspec import KernelSpecManager
 
 MAX_LINE = 8 * 1024 * 1024
 write_lock = threading.Lock()
@@ -146,17 +147,25 @@ def main():
                     if manager is not None:
                         raise ValueError('Kernel already started')
                     python = request.get('python')
-                    if not isinstance(python, str) or not python:
-                        raise ValueError('Python interpreter is required')
-                    manager = KernelManager()
-                    manager.kernel_spec.argv = [python, '-m', 'ipykernel_launcher', '-f', '{connection_file}']
+                    name = request.get('kernelName')
+                    if name is not None:
+                        if not isinstance(name, str) or name not in KernelSpecManager().find_kernel_specs():
+                            raise ValueError(f'Unknown Jupyter kernel: {name}')
+                        manager = KernelManager(kernel_name=name)
+                    else:
+                        if not isinstance(python, str) or not python:
+                            raise ValueError('Python interpreter is required')
+                        manager = KernelManager()
+                        manager.kernel_spec.argv = [python, '-m', 'ipykernel_launcher', '-f', '{connection_file}']
                     try:
                         manager.start_kernel(stdout=sys.stderr, stderr=sys.stderr, **({'cwd': request['cwd']} if request.get('cwd') else {}))
                     except OSError as error:
+                        if name:
+                            raise OSError(f'Failed to start Jupyter kernel {name}: {error}') from error
                         raise OSError(f'Failed to start Python interpreter {python}: {error}') from error
                     client = manager.client()
                     client.start_channels()
-                    client.wait_for_ready(timeout=30)
+                    client.wait_for_ready(timeout=100 if name else 30)
                     emit(request['id'], 'ready')
                 elif op == 'shutdown':
                     if manager is not None and manager.has_kernel:

@@ -1,27 +1,12 @@
 # Jupyter Notebook
 
-<div align="center">
-  <img src="docs/assets/readme-banner.svg" alt="Obsidian Jupyter Notebook — 原生 Notebook、本机 Python、统一工作区" width="100%" />
-  <p><strong>在 Obsidian 里运行 Python，让 Notebook 接入你的知识库。</strong></p>
-  <p>
-    <a href="https://github.com/kains2866/obsidian-jupyter-notebook/releases/latest"><img src="https://img.shields.io/github/v/release/kains2866/obsidian-jupyter-notebook?style=flat-square&amp;label=release&amp;color=8B5CF6" alt="最新发行版" /></a>
-    <a href="#安装"><img src="https://img.shields.io/badge/Obsidian-1.8.7%2B-7C3AED?style=flat-square&amp;logo=obsidian" alt="Obsidian 1.8.7 及以上" /></a>
-    <a href="#yaml-属性与-dataview"><img src="https://img.shields.io/badge/nbformat-4-F37726?style=flat-square&amp;logo=jupyter" alt="nbformat 4" /></a>
-    <a href="#平台与运行方式"><img src="https://img.shields.io/badge/Desktop-edit%20%26%20run-4C8C68?style=flat-square" alt="桌面端编辑与运行" /></a>
-    <a href="https://buymeacoffee.com/kains3772d"><img src="https://img.shields.io/badge/Buy_Me_a_Coffee-support-FFDD00?style=flat-square&amp;logo=buymeacoffee&amp;logoColor=000000" alt="Buy Me a Coffee" /></a>
-    <a href="https://ifdian.net/a/kains2866"><img src="https://img.shields.io/badge/Aifadian-support-946CE6?style=flat-square" alt="爱发电支持作者" /></a>
-  </p>
-  <p><strong>简体中文</strong> · <a href="README.md">English</a></p>
-  <p><a href="#安装">安装</a> · <a href="#快速开始">快速开始</a> · <a href="CHANGELOG.md">更新记录</a> · <a href="#支持作者">支持作者</a></p>
-</div>
+[在 Obsidian 插件市场安装](https://obsidian.md/plugins?id=jupyter-notebook) · [快速开始](#快速开始) · [English](README.md)
 
----
+在 Obsidian 里打开 `.ipynb`，运行本机 Python，把分析结论写在图表旁。保存后，可以直接用 Jupyter 或 VS Code 打开同一份文件。
 
-**在记笔记的地方，直接运行 Python。** 在 Obsidian 中创建和编辑 `.ipynb`，将 Markdown、代码与已保存的运行结果放在同一份文档里。
+![咖啡店的六月，Markdown 结论、Python 代码和四周营业额折线图](docs/assets/sales-zh.png)
 
-- **让 Notebook 成为知识库的一部分**：顶部可编辑 Properties，接入反链、标签搜索、图谱，以及标题和块定位。
-- **在本机完成代码工作流**：选择 Python 环境、管理依赖、交互输入、查看运行耗时与丰富输出。
-- **带走文件，继续使用**：同一份标准 `.ipynb` 可在 Jupyter 或 VS Code 中打开。属性保存在 Markdown YAML 块内，不生成伴随 Markdown 文件。
+示例使用模拟订单。四个周六的营业额逐周上升，最后一个周六比第一个高出 **37%**。[查看明细表](#筛选表格) · [比较两次运行](#代码辅助与版本比较)
 
 **[0.9.0 更新](https://github.com/kains2866/obsidian-jupyter-notebook/releases/tag/0.9.0)**：新增内核补全、函数说明和 Python 变量查看器；支持分段运行、专注阅读、表格筛选排序和会话检查点；修复单格输出超限时可能清除其他单元格结果的问题。完整变更见 [更新记录](CHANGELOG.md)。
 
@@ -54,6 +39,10 @@
 独立 Python 环境安装已在 **macOS Apple Silicon** 上完成实际验证。Windows 和 Linux 已覆盖平台与路径测试，尚未完成真机安装验证。
 
 ## 安装
+
+在 Obsidian 桌面版 1.8.7 或更新版本中，打开 **设置 → 第三方插件 → 浏览**，搜索 **Jupyter Notebook**，点击 **安装**，再点击 **启用**。接下来[选择运行环境](#选择运行环境)。
+
+### 从旧插件迁移或手动安装
 
 当前发行版仅支持桌面端。插件名称为 **Jupyter Notebook**，ID 为 `jupyter-notebook`。升级前备份旧目录 `obsidian-ipynb`，停用旧插件后安装新插件；如需保留设置，可在 Obsidian 关闭时将旧目录的 `data.json` 复制到新目录。不要同时启用两个版本；不删除 `.obsidian/ipynb-envs/` 或 `.obsidian/ipynb-runtimes/`，然后重新选择并验证本机环境。标准安装只需三个文件，Python 脚本已内嵌并按需恢复。
 
@@ -115,11 +104,21 @@
 
 长块编辑时，单元格工具条会保持在顶部导航栏下方，并受到所属块边界约束。编辑边框、当前行、括号匹配和当前块内的同名词高亮使用主题颜色；同名词匹配不等同于 Python 语义引用分析。
 
+### 筛选表格
+
+在表格搜索框输入 `星期六`，再点击两次「营业额（元）」列标题，按金额从高到低排列。四个周六都超过了 2,000 元，最高的一天是 6 月 27 日。
+
+![表格筛出四个周六，营业额从 3,140 元到 2,290 元降序排列](docs/assets/table-zh.png)
+
 ### 代码辅助与版本比较
 
 - 在可信的本地内核空闲时，键入标识符或点号可请求补全。按 `Ctrl+Space` 手动触发，按 `Shift+Tab` 查看光标前函数的说明，`Esc` 关闭。内核未启动时，Python 可使用本地关键字补全。输入不会启动内核。
 - 在 Python 环境运行代码后，选择「更多操作 → 变量查看器」。可按名称或类型筛选，查看标量、容器长度和数组维度。最多显示 200 个变量，二维 NumPy 数组和 pandas DataFrame 最多预览 5 行、6 列。打开面板时，运行结束会刷新。显式选择的 kernelspec 不提供变量面板。
 - 在「更多操作」中创建检查点，或打开「比较版本」查看当前内容与磁盘、检查点的差异。最多保留 10 个会话检查点，关闭或重新加载即清除。具有唯一 ID 的单元格可从检查点恢复到编辑器，支持撤销。磁盘版本仅供比较，保存冲突仍阻止覆盖。
+
+调高目标前先创建检查点。把 `target` 从 `2000` 改成 `2500`，重新运行后打开「比较版本」。达标天数从 15 天降到 6 天。点击「恢复此格到编辑器」可取回原来的代码和输出。
+
+![左侧为当前结果 6 天，右侧为会话检查点中的 15 天](docs/assets/review-zh.png)
 
 ### 跟随外部编辑与引用单元格
 

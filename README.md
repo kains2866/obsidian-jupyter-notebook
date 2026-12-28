@@ -1,27 +1,12 @@
 # Jupyter Notebook
 
-<div align="center">
-  <img src="docs/assets/readme-banner.svg" alt="Obsidian Jupyter Notebook — native notebooks, local Python, one workspace" width="100%" />
-  <p><strong>Run Python in Obsidian. Connect notebooks to your knowledge.</strong></p>
-  <p>
-    <a href="https://github.com/kains2866/obsidian-jupyter-notebook/releases/latest"><img src="https://img.shields.io/github/v/release/kains2866/obsidian-jupyter-notebook?style=flat-square&amp;label=release&amp;color=8B5CF6" alt="Latest release" /></a>
-    <a href="#installation"><img src="https://img.shields.io/badge/Obsidian-1.8.7%2B-7C3AED?style=flat-square&amp;logo=obsidian" alt="Obsidian 1.8.7 or later" /></a>
-    <a href="#yaml-properties-and-dataview"><img src="https://img.shields.io/badge/nbformat-4-F37726?style=flat-square&amp;logo=jupyter" alt="nbformat 4" /></a>
-    <a href="#platforms-and-execution"><img src="https://img.shields.io/badge/Desktop-edit%20%26%20run-4C8C68?style=flat-square" alt="Desktop editing and execution" /></a>
-    <a href="https://buymeacoffee.com/kains3772d"><img src="https://img.shields.io/badge/Buy_Me_a_Coffee-support-FFDD00?style=flat-square&amp;logo=buymeacoffee&amp;logoColor=000000" alt="Buy Me a Coffee" /></a>
-    <a href="https://ifdian.net/a/kains2866"><img src="https://img.shields.io/badge/Aifadian-support-946CE6?style=flat-square" alt="Support on Aifadian" /></a>
-  </p>
-  <p><a href="README.zh-CN.md">简体中文</a> · <strong>English</strong></p>
-  <p><a href="#installation">Install</a> · <a href="#quick-start">Quick start</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="#support">Support</a></p>
-</div>
+[Install from Obsidian Community](https://obsidian.md/plugins?id=jupyter-notebook) · [Quick start](#quick-start) · [简体中文](README.zh-CN.md)
 
----
+Open an `.ipynb` in Obsidian, run Python locally, and write your findings beside the chart. Save the same file and continue in Jupyter or VS Code.
 
-**Run Python where you keep your notes.** Create and edit `.ipynb` files directly in Obsidian, with Markdown, code, and saved results in the same document.
+![A Markdown finding, Python cell and line chart of four weeks of coffee shop sales in Obsidian](docs/assets/sales-en.png)
 
-- **A notebook that belongs in your vault:** editable Properties, backlinks, tags, graph connections, and links to headings and blocks.
-- **A complete local workflow:** Python environments, package management, interactive input, execution timing, and rich outputs.
-- **A standard file you can keep using elsewhere:** open the same `.ipynb` in Jupyter or VS Code. Properties stay in a Markdown YAML cell; no companion Markdown files are created.
+In this sample dataset, Saturday sales rose **37%** over four weeks. [Explore the table](#filter-a-table) or [compare two runs](#code-assistance-and-version-comparison).
 
 **New in [0.9.0](https://github.com/kains2866/obsidian-jupyter-notebook/releases/tag/0.9.0):** Get kernel completions, function help and a Python variable explorer; Run ranges of cells, read with code folded, filter and sort tables, and compare session checkpoints; Prevent per-cell output limits from discarding unrelated results. See the [changelog](CHANGELOG.md) for details.
 
@@ -54,6 +39,10 @@
 Standalone Python installation has been verified on **macOS Apple Silicon**. Windows and Linux are covered by platform and path tests, but installation has not yet been verified on physical devices running those systems.
 
 ## Installation
+
+In Obsidian desktop 1.8.7 or later, open **Settings → Community plugins → Browse**. Search for **Jupyter Notebook**, select **Install**, then **Enable**. Next, [choose a Python environment](#select-an-execution-environment).
+
+### Migration and manual installation
 
 Current releases are desktop-only. The plugin name is **Jupyter Notebook**, with ID `jupyter-notebook`. Back up the old `obsidian-ipynb` directory and disable it before installing the new plugin. To preserve settings, copy its `data.json` into the new directory while Obsidian is closed. Never enable both versions together. Keep `ipynb-envs/` and `ipynb-runtimes/` intact, then select and validate the local environment again. A standard installation needs only three files; Python helpers are embedded and restored on demand.
 
@@ -115,11 +104,21 @@ The list shows each environment's version, dependency status, and whether it is 
 
 When editing a long cell, its toolbar stays below the top navigation bar and remains within that cell's boundaries. The editing border, active line, matching brackets, and same-word highlights within the current cell use theme colors. Same-word matching is not Python semantic reference analysis.
 
+### Filter a table
+
+Type `Saturday` in the table search box, then click **Sales** twice to sort from highest to lowest. All four Saturdays cleared $2,000. June 27 came first.
+
+![Four Saturday rows filtered by weekday and sorted by sales from $3,140 to $2,290](docs/assets/table-en.png)
+
 ### Code assistance and version comparison
 
 - With a trusted idle kernel, type an identifier or dot to request completions. Use `Ctrl+Space` to request suggestions, `Shift+Tab` after a function name or opening parenthesis for documentation, and `Esc` to close it. Python keywords are available locally. Typing never starts a kernel.
 - After running Python, open **More actions → Variables**. Search up to 200 variables by name or type. Inspect scalars, container lengths and shapes, with previews of up to five rows and six columns for two-dimensional NumPy arrays and pandas DataFrames. An open panel refreshes after execution. Explicit kernelspecs do not provide this panel.
 - Use **Create checkpoint** and **Compare versions** in the same menu to review differences against the disk file or up to ten in-memory checkpoints. Closing or reloading clears checkpoints. Restore a cell with a unique ID from a checkpoint into the editor and undo as needed. Disk comparisons are read-only and save conflicts still block overwriting.
+
+Create a checkpoint before raising `target` from `2000` to `2500`. Run the cell again and open **Compare versions**. The number of qualifying days drops from 15 to 6. **Restore cell to editor** brings back the earlier code and output.
+
+![Current code and output showing 6 qualifying days beside a checkpoint showing 15](docs/assets/review-en.png)
 
 ### Follow external edits and reference cells
 

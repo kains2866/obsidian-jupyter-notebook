@@ -14,15 +14,20 @@ import {shouldVirtualizeNotebook} from './virtualization-policy';
 import type {OutputActions} from './output-actions';
 import {requestKernelInput} from './kernel-input-modal';
 import type {KernelInputRequest} from './kernel';
+import {kernelAssistance,VariablePanel} from './kernel-assistance';
 import {wordHighlights} from './word-highlights';
 import {EditorState,EditorSelection,Transaction} from '@codemirror/state';
 import {EditorView,keymap,lineNumbers,highlightActiveLine,highlightActiveLineGutter} from '@codemirror/view';
 import {defaultKeymap,history,historyKeymap,indentWithTab} from '@codemirror/commands';
-import {syntaxHighlighting,HighlightStyle,bracketMatching} from '@codemirror/language';
+import {syntaxHighlighting,HighlightStyle,bracketMatching,StreamLanguage} from '@codemirror/language';
+import {julia} from '@codemirror/legacy-modes/mode/julia';
+import {r} from '@codemirror/legacy-modes/mode/r';
+import {nameCell,reviewNotebook} from './notebook-review';
+const languages={r:StreamLanguage.define(r),julia:StreamLanguage.define(julia),plain:[]};
 import {tags} from '@lezer/highlight';
 import {python} from '@codemirror/lang-python';
 import {markdown} from '@codemirror/lang-markdown';
-import {newCell,insertCell,removeCell,moveCell,editCell,sourceText,type CellType,type Cell,type Notebook} from './notebook';
+import {newCell,insertCell,removeCell,moveCell,editCell,sourceText,parseNotebook,type CellType,type Cell,type Notebook} from './notebook';
 import type {NotebookSession} from './session';
 import {OutputRenderer,outputImageDimensions,type RenderOutputMarkdown,type OutputSnapshot} from './outputs';
 import {createTranslator,type Translator} from './i18n';
@@ -38,6 +43,11 @@ const semanticHighlight=HighlightStyle.define([
  {tag:[tags.typeName,tags.className],color:'var(--code-important, var(--text-normal))'},
 ]);
 export interface EditorActions {
+ kernelLanguage?:'python'|'r'|'julia'|'plain';
+ diskText?():Promise<string>;
+ queryKernel?:import('./kernel').EditorQuery;
+ focusReading?:boolean;
+ setFocusReading?(value:boolean):void;
  codeBackground?:boolean;
  executionActive?():boolean;
  readOnly?:boolean;
@@ -51,7 +61,7 @@ export interface EditorActions {
  translate?:Translator;
  confirm?(title:string,message:string):Promise<boolean>;
  save():Promise<void>;saveCopy():Promise<void>;reload():Promise<void>;exportHtml?():Promise<void>;exportNotebook?(format:NotebookExportFormat):Promise<void>;
- run(index:number):Promise<void>;runAll():Promise<void>;interrupt():Promise<void>;restart():Promise<void>;
+ run(index:number):Promise<void>;runAll(start?:number,end?:number):Promise<void>;interrupt():Promise<void>;restart():Promise<void>;
  environment():string;chooseEnvironment():Promise<void>;
  sanitize(html:string):DocumentFragment;
  markdown(text:string,parent:HTMLElement,cell?:Cell):Promise<void>;
@@ -71,6 +81,11 @@ export interface EditorActions {
 export interface ImportStatus {modules:string[];missing:string[];optional?:string[];syntaxError?:boolean;state?:'checking'|'no-environment'|'error'}
 export interface EditorSnapshot {preview:boolean[];selections:({ranges:{anchor:number;head:number}[];main:number}|undefined)[];focused:number;selected?:number}
 export class NotebookEditor {
+ private variables?:VariablePanel;
+ private variableState?:string;
+ private reading=false;
+ private revealed=new Set<number>();
+ private readingButton?:HTMLButtonElement;
  private find?:NotebookFind;
  private jsonEditor?:NotebookJsonEditor;private jsonPanel?:HTMLElement;private jsonScroll=0;private jsonFocus?:HTMLElement;
  private importStatuses:ImportStatus[]=[];
@@ -116,7 +131,8 @@ export class NotebookEditor {
  constructor(private root:HTMLElement,private session:NotebookSession,private actions:EditorActions,snapshot?:EditorSnapshot){
   snapshot?.selections.forEach((selection,index)=>{const cell=session.notebook.cells[index];if(selection&&cell)this.savedSelections.set(this.cellIdentity(cell),selection)});
   this.t=actions.translate??createTranslator('zh');
-  root.classList.add('ipynb-editor');root.classList.toggle('ipynb-code-background',actions.codeBackground!==false);root.replaceChildren();
+  this.reading=!!actions.readOnly&&!!actions.focusReading;
+  root.classList.add('ipynb-editor');root.classList.toggle('ipynb-readonly',!!actions.readOnly);root.classList.toggle('ipynb-code-background',actions.codeBackground!==false);root.replaceChildren();
   this.toolbar=this.el('div','ipynb-toolbar',root);
   this.buildToolbarActions();
   this.status=this.el('span','ipynb-status',this.toolbar);this.status.setAttribute('aria-live','polite');
@@ -124,6 +140,10 @@ export class NotebookEditor {
   this.inputHost=this.el('div','ipynb-input-host',this.toolbar);
   this.disposeMenuDismiss=bindMenuDismiss(root);
   this.message=this.el('div','ipynb-message',root);this.message.setAttribute('role','status');this.message.hidden=true;
+  if(!actions.readOnly&&!actions.namedKernel&&actions.queryKernel){
+   const anchor=this.el('div','ipynb-variable-anchor',root);
+   this.variables=new VariablePanel(this.el('aside','ipynb-variables',anchor),actions.queryKernel,this.t);
+  }
   if(actions.properties)actions.properties(this.el('div','ipynb-notebook-properties',root));
   this.list=this.el('div','ipynb-cell-list',root);
   this.observeLayout(root);
@@ -140,12 +160,48 @@ export class NotebookEditor {
    const editor=this.editors[index];
    if(selection&&editor)editor.dispatch({selection:EditorSelection.fromJSON(this.clampSelection(selection,editor.state.doc.length))});
   });
-  if(snapshot.focused>=0)this.focusCell(snapshot.focused);
+  if(snapshot.focused>=0&&!this.reading)this.focusCell(snapshot.focused);
   if(snapshot.selected!==undefined&&snapshot.selected>=0)this.selectCell(snapshot.selected);
  }
+ private updateReadingButton():void{
+  const button=this.readingButton;if(!button)return;
+  const label=this.t(this.reading?'退出专注阅读':'专注阅读');
+  button.textContent=label;button.title=label;button.setAttribute('aria-label',label);
+  button.setAttribute('aria-pressed',String(this.reading));
+ }
+ private syncReading(index:number):void{
+  const node=this.cellNodes[index];
+  const button=node?.querySelector<HTMLButtonElement>('.ipynb-reveal-code');
+  const host=node?.querySelector<HTMLElement>('.ipynb-code');
+  if(!button||!host)return;
+  const expanded=!this.reading||this.revealed.has(index);
+  button.hidden=!this.reading;host.hidden=!expanded;
+  const label=this.t(expanded?'隐藏代码':'显示代码');
+  button.textContent=label;button.title=label;button.setAttribute('aria-label',label);
+  button.setAttribute('aria-expanded',String(expanded));
+  if(expanded)this.editors[index]?.requestMeasure();
+ }
+ private async compareVersions():Promise<void>{
+   const {actions,session}=this;
+   this.guardJson();let disk:Notebook|undefined;
+   try{if(actions.diskText)disk=parseNotebook(await actions.diskText())}
+   catch(error){if(!session.checkpoints.length)throw error;this.showMessage(this.t('无法读取磁盘版本，仅列出检查点。'))}
+   if(this.destroyed)return;
+   const current=session.notebook;
+   reviewNotebook(this.root,this.t,current,disk,session.checkpoints,(index,cell)=>void this.perform(()=>{
+    if(this.destroyed||current!==session.notebook)throw new Error(this.t('内容已变化，请重新比较。'));
+    const cells=current.cells.slice();cells[index]=cell;
+    this.historyChange(()=>session.structure({...current,cells}));this.revealReference(index);
+   }));
+  }
  private buildToolbarActions():void{
   const {actions,session}=this;
   if(actions.readOnly){
+   this.readingButton=this.button(this.toolbar,'专注阅读',()=>{
+    this.reading=!this.reading;this.revealed.clear();actions.setFocusReading?.(this.reading);
+    this.updateReadingButton();this.mountedCells.forEach(index=>this.syncReading(index));
+   });
+   this.updateReadingButton();
    if(actions.toggleReadOnly){
     this.button(this.toolbar,'返回编辑',actions.toggleReadOnly);
     this.button(this.toolbar,'查找',()=>this.openSearch());
@@ -157,10 +213,16 @@ export class NotebookEditor {
   this.iconButton(this.toolbar,'中断','stop',()=>actions.interrupt());
   this.iconButton(this.toolbar,'重启内核','restart',()=>actions.restart());
   const more=this.menu(this.toolbar,'更多操作');
+  if(actions.queryKernel&&!actions.namedKernel)this.button(more,'变量查看器',()=>{this.guardJson();this.variables?.show()});
   this.button(more,'查找',()=>this.openSearch());
   if(actions.toggleReadOnly)this.button(more,'只读模式',actions.toggleReadOnly);
   if(actions.chooseKernel)this.button(more,'选择 Jupyter 内核',actions.chooseKernel);
   this.button(more,'另存副本',()=>actions.saveCopy());
+  this.button(more,'创建检查点',()=>{
+   this.guardJson();session.checkpoint();this.message.hidden=false;this.message.textContent=this.t('已创建会话检查点，关闭或重新加载后清除。');
+   this.iconButton(this.message,'关闭','close',()=>this.showMessage(''));
+  });
+  this.button(more,'比较版本',()=>this.compareVersions());
   if(actions.exportNotebook){
    const exports=this.menu(more,'导出为',true);
    for(const [format,label] of [['ipynb','导出为 ipynb'],['html','导出为 HTML'],['markdown','导出为 Markdown'],['python','导出为 Python']] as const)this.button(exports,label,()=>actions.exportNotebook!(format)).dataset.exportFormat=format;
@@ -180,7 +242,7 @@ export class NotebookEditor {
  }
  private sourceBlocked():boolean{return !!this.actions.readOnly||this.session.running||this.session.busy||!!this.actions.jsonBlocked?.()}
  openJson(restored?:string):void{const source=this.actions.jsonSource;if(!source)return;if(this.sourceBlocked())throw new Error(this.t('请等待当前运行结束后再编辑 JSON。'));if(source.active&&this.jsonPanel)return;source.open(restored);this.showJson();this.actions.jsonChanged?.()}
- private showJson():void{this.find?.close();
+ private showJson():void{this.find?.close();this.variables?.hide();
   const source=this.actions.jsonSource;if(!source)return;
   if(this.recycleFrame!==undefined){this.root.win.cancelAnimationFrame(this.recycleFrame);this.recycleFrame=undefined}
   this.cancelDrag();this.jsonScroll=this.root.scrollTop;this.jsonFocus=this.root.ownerDocument.activeElement as HTMLElement;
@@ -239,7 +301,9 @@ export class NotebookEditor {
   const button=this.el('button','',buttons);button.textContent=this.t('查找并安装依赖');button.addEventListener('click',()=>void this.perform(manage));
   if(external){const switchButton=this.el('button','',buttons);switchButton.textContent=this.t('切换环境');switchButton.addEventListener('click',()=>void this.perform(choose))}
  }
- showMessage(text:string):void{this.message.replaceChildren();this.message.hidden=!text;if(!text)return;const error=describeError(text);const row=this.el('div','ipynb-message-heading',this.message);const title=this.el('strong','',row);title.textContent=this.t(error.title);this.iconButton(row,'关闭错误','close',()=>this.showMessage(''));const hint=this.el('p','ipynb-message-hint',this.message);hint.textContent=this.t(error.hint);const details=this.el('details','ipynb-error-details',this.message);const summary=this.el('summary','',details);summary.textContent=this.t('查看详细日志');const log=this.el('pre','',details);log.textContent=error.details}
+ showMessage(text:string):void{this.message.replaceChildren();this.message.hidden=!text;if(!text)return;const error=describeError(text);const row=this.el('div','ipynb-message-heading',this.message);const title=this.el('strong','',row);title.textContent=this.t(error.title);this.iconButton(row,'关闭错误','close',()=>this.showMessage(''));const hint=this.el('p','ipynb-message-hint',this.message);hint.textContent=this.t(error.hint);const details=this.el('details','ipynb-error-details',this.message);const summary=this.el('summary','',details);summary.textContent=this.t('查看详细日志');const log=this.el('pre','',details);log.textContent=error.details;
+  if(/外部程序修改/.test(text)&&this.actions.diskText)this.button(this.message,'比较版本',()=>this.compareVersions());
+ }
  private async clearOutputs(index?:number):Promise<void>{
   this.guardJson();
   const release=this.session.outputOptions.releaseHistoryOnClear;
@@ -291,7 +355,7 @@ export class NotebookEditor {
    const count=this.el('span','ipynb-count',gutter);count.textContent=cell.cell_type==='code'?`[${cell.execution_count??' '}]`:'';
    if(this.actions.readOnly&&this.actions.copyReference){
     const anchor=this.el('div','ipynb-cell-tools-anchor',node);
-    this.referenceMenu(this.el('div','ipynb-cell-toolbar',anchor),index,cell);
+    this.referenceMenu(this.el('div','ipynb-cell-toolbar',anchor),()=>index,cell);
    }
    if(!this.actions.readOnly){
    gutter.classList.add('ipynb-cell-drag-area');gutter.setAttribute('aria-label',this.t('拖动单元格'));gutter.addEventListener('pointerdown',event=>this.startDrag(event,index));
@@ -300,7 +364,19 @@ export class NotebookEditor {
    if(cell.cell_type==='markdown')this.iconButton(head,this.preview.has(this.cellIdentity(cell))?'编辑':'预览',this.preview.has(this.cellIdentity(cell))?'edit':'eye',()=>{if(this.preview.has(this.cellIdentity(cell)))this.editMarkdown(index);else{this.preview.add(this.cellIdentity(this.session.notebook.cells[index]));this.remountCell(index)}});
    const moveUp=this.iconButton(head,'上移','up',()=>this.structure(()=>moveCell(this.session.notebook,index,index-1)));moveUp.disabled=index===0||this.session.running||this.session.busy;
    const moveDown=this.iconButton(head,'下移','down',()=>this.structure(()=>moveCell(this.session.notebook,index,index+1)));moveDown.disabled=index===this.session.notebook.cells.length-1||this.session.running||this.session.busy;
-   const menu=this.referenceMenu(head,index,cell);
+   const menu=this.referenceMenu(head,()=>index,cell);
+   this.button(menu,'单元格名称',()=>{
+    const current=this.session.notebook;
+    nameCell(this.root,this.t,current.cells,index,name=>void this.perform(()=>{
+     if(this.destroyed||current!==this.session.notebook)throw new Error(this.t('内容已变化，请重新比较。'));
+     const metadata={...current.cells[index].metadata};if(name)metadata.name=name;else delete metadata.name;
+     this.structure(()=>editCell(current,index,{metadata}));
+    }));
+   });
+   if(cell.cell_type==='code'){
+    this.button(menu,'运行到此处',()=>this.actions.runAll(0,index));
+    this.button(menu,'从此处运行',()=>this.actions.runAll(index));
+   }
    this.button(menu,'在下方插入',()=>this.insertAt(index+1,'code'));
    if(cell.cell_type==='code')this.button(menu,'清除单元格输出',()=>this.clearOutputs(index));
    this.button(menu,'删除',()=>this.structure(()=>removeCell(this.session.notebook,index)));
@@ -312,10 +388,19 @@ export class NotebookEditor {
    if(cell.cell_type==='markdown'&&(this.actions.readOnly||this.preview.has(this.cellIdentity(cell)))){
     body.classList.add('ipynb-preview-body');const preview=this.el('div','ipynb-markdown-preview markdown-rendered',body);preview.tabIndex=0;const hint=this.el('span','ipynb-cell-hint',body);hint.id=`ipynb-hint-${crypto.randomUUID()}`;hint.textContent=this.t(this.actions.readOnly?'Markdown 预览':'Markdown 预览，按 Enter 编辑');preview.setAttribute('aria-labelledby',hint.id);preview.setAttribute('role','group');if(!this.actions.readOnly)preview.addEventListener('dblclick',event=>{if(!(event.target as Element).closest('a,button,input,textarea,select,summary'))this.editMarkdown(index)});preview.addEventListener('keydown',event=>{if(!this.actions.readOnly&&event.target===preview&&event.key==='Enter'){event.preventDefault();this.editMarkdown(index)}});this.markdownSources.set(node,{source:sourceText(cell),attachments:cell.attachments});const rendering=this.actions.markdown(sourceText(cell),preview,cell).catch(error=>this.showMessage(String(error)));this.markdownRenders.set(node,rendering);
    }else{
+    if(this.actions.readOnly&&cell.cell_type==='code'){
+     const reveal=this.button(body,'显示代码',()=>{
+      if(this.revealed.has(index))this.revealed.delete(index);else this.revealed.add(index);
+      this.syncReading(index);
+     });reveal.classList.add('ipynb-reveal-code');
+    }
     node.classList.add('ipynb-editable-cell');const host=this.el('div','ipynb-code',body);
+    if(this.actions.readOnly&&cell.cell_type==='code')this.syncReading(index);
+    const language=this.actions.kernelLanguage??(this.actions.namedKernel?'plain':'python');
     const editor=new EditorView({parent:host,state:this.cachedState(index,sourceText(cell))??EditorState.create({doc:sourceText(cell),extensions:[
      search(),notebookSearchHighlight,lineNumbers(),highlightActiveLine(),highlightActiveLineGutter(),bracketMatching(),wordHighlights,history(),syntaxHighlighting(semanticHighlight,{fallback:true}),EditorState.readOnly.of(!!this.actions.readOnly),EditorView.editable.of(!this.actions.readOnly),
-     ...(cell.cell_type==='code'&&!this.actions.namedKernel?[python()]:cell.cell_type==='markdown'?[markdown(),attachmentHistory,mathPreviewExtension()]:[]),
+     ...(cell.cell_type==='code'?[language==='python'?python():languages[language]]:cell.cell_type==='markdown'?[markdown(),attachmentHistory,mathPreviewExtension()]:[]),
+     ...(cell.cell_type==='code'&&!this.actions.readOnly&&this.actions.queryKernel?[kernelAssistance(this.actions.queryKernel,language==='python',this.t)]:[]),
      keymap.of([{key:'Shift-Enter',run:()=>{if(this.actions.readOnly)return false;void this.perform(async()=>{if(cell.cell_type==='code')await this.actions.run(index);else{this.preview.add(this.cellIdentity(this.session.notebook.cells[index]));this.remountCell(index)}if(cell.cell_type==='code')this.focusCell(index+1)});return true}},indentWithTab,...defaultKeymap,...historyKeymap]),
      EditorView.lineWrapping,
      EditorView.updateListener.of(update=>{const attachment=update.transactions.flatMap(transaction=>transaction.effects).filter(effect=>effect.is(attachmentEdit)).at(-1);if((update.docChanged||attachment)&&!this.syncingSource)this.session.change(editCell(this.session.notebook,index,{source:update.state.doc.toString(),...(attachment?{attachments:attachment.value.after}:{})}))}),
@@ -465,13 +550,18 @@ export class NotebookEditor {
  }
  private mountCell(index:number):boolean{const mount=this.pendingCells.get(index);if(!mount)return false;this.pendingCells.delete(index);const node=this.cellNodes[index];node.classList.remove('ipynb-cell-pending');node.style.removeProperty('min-height');mount();this.mountedCells.add(index);return true}
  private selectCell(index:number):void{const node=this.cellNodes[index];if(!node)return;this.selectedCellId=node.dataset.cellId;this.cellNodes.forEach(cell=>cell.classList.toggle('is-selected',cell.dataset.cellId===this.selectedCellId))}
- focusCell(index:number):void{const target=Math.min(index,this.session.notebook.cells.length-1);if(this.mountCell(target))this.refresh();this.selectCell(target);this.editors[target]?.focus()}
- private referenceMenu(head:HTMLElement,index:number,cell:Cell):HTMLElement{
+ focusCell(index:number):void{
+  const target=Math.min(index,this.session.notebook.cells.length-1);
+  if(this.mountCell(target))this.refresh();
+  if(this.reading){this.revealed.add(target);this.syncReading(target)}
+  this.selectCell(target);this.editors[target]?.focus();
+ }
+ private referenceMenu(head:HTMLElement,currentIndex:()=>number,cell:Cell):HTMLElement{
   const menu=this.menu(head,'单元格操作');
   const copy=this.actions.copyReference;
   if(copy){
-   this.button(menu,'复制单元格链接',()=>copy(index,false));
-   if(cell.cell_type==='code')this.button(menu,'复制输出嵌入',()=>copy(index,true));
+   this.button(menu,'复制单元格链接',()=>copy(currentIndex(),false));
+   if(cell.cell_type==='code')this.button(menu,'复制输出嵌入',()=>copy(currentIndex(),true));
   }
   return menu;
  }
@@ -516,8 +606,24 @@ export class NotebookEditor {
    this.button(host,'重新检查',()=>{this.actions.retryImports?.()});
   });
  }
+ private renderExecutionTime(index:number):void{
+  const host=this.cellNodes[index]?.querySelector<HTMLElement>('.ipynb-execution-time');
+  if(!host)return;
+  const seconds=this.session.executionSeconds(index);
+  host.hidden=seconds===undefined;
+  if(seconds===undefined)return;
+  const state=this.session.executionState(index);
+  const label=state?this.t({running:'运行中',success:'运行成功',error:'运行失败',modified:'代码已修改'}[state]):'';
+  const value=seconds<0.1?'<0.1':seconds.toFixed(1);
+  const time=this.t('{seconds} 秒',{seconds:value});
+  const text=label?`${label} · ${time}`:time;
+  if(host.textContent!==text){
+   host.dataset.state=state??'';host.textContent=text;
+   host.title=text;host.setAttribute('aria-label',text);
+  }
+ }
  private renderExecutionTimes():void{
-  this.session.notebook.cells.forEach((cell,index)=>{if(cell.cell_type!=='code')return;const host=this.cellNodes[index]?.querySelector<HTMLElement>('.ipynb-execution-time');if(!host)return;const seconds=this.session.executionSeconds(index);host.hidden=seconds===undefined;if(seconds!==undefined){const value=seconds<0.1?'<0.1':seconds.toFixed(1);host.textContent=this.t('{seconds} 秒',{seconds:value});host.setAttribute('aria-label',this.t('运行时间：{seconds} 秒',{seconds:value}));host.title=this.t('运行时间：{seconds} 秒',{seconds:value})}});
+  this.mountedCells.forEach(index=>this.renderExecutionTime(index));
  }
  setExportBusy(busy:boolean):void{
   this.toolbar.querySelectorAll<HTMLButtonElement>('button').forEach(button=>{if(button.dataset.exportFormat)button.disabled=busy});
@@ -526,7 +632,7 @@ export class NotebookEditor {
   if(this.structureChanging)return;
   this.enableVirtualization();
   if(this.session.runningIndex!==null)this.mountCell(this.session.runningIndex);this.scheduleRecycle();
-  this.renderExecutionTimes();if(this.session.running&&!this.timingTimer)this.timingTimer=window.setInterval(()=>this.renderExecutionTimes(),100);else if(!this.session.running&&this.timingTimer){window.clearInterval(this.timingTimer);this.timingTimer=undefined}
+  this.renderExecutionTimes();if(this.session.running&&!this.timingTimer)this.timingTimer=window.setInterval(()=>{if(this.session.runningIndex!==null)this.renderExecutionTime(this.session.runningIndex)},100);else if(!this.session.running&&this.timingTimer){window.clearInterval(this.timingTimer);this.timingTimer=undefined}
   if(!this.session.running&&!this.waitingInput)this.inputSequence=0;
   this.actions.notebookChanged?.();this.renderImportStatuses();
   const kernelState=this.actions.kernelState?.()??((this.session.running||this.session.busy)?'busy':'stopped');
@@ -534,8 +640,13 @@ export class NotebookEditor {
   const label=this.actions.readOnly?this.t('只读模式'):statusText;
   if(this.status.textContent!==label)this.status.textContent=label;
   this.status.dataset.kernelState=kernelState;
+  const state=this.session.busy||this.actions.executionActive?.()?'busy':kernelState;
+  if(this.variables&&state!==this.variableState){
+   this.variableState=state;
+   if(state==='idle')void this.variables.load();else this.variables.invalidate();
+  }
   this.jsonEditor?.refresh();
-  this.toolbar.querySelectorAll<HTMLButtonElement>('button').forEach(button=>{const action=button.dataset.action;if(action==='JSON')button.disabled=this.sourceBlocked();if(action==='Notebook'||action==='JSON')button.setAttribute('aria-pressed',String((action==='JSON')===!!this.actions.jsonSource?.active));if(['运行全部','重启内核','撤销','重做','清除全部输出','清理运行变量'].includes(action??''))button.disabled=!!this.actions.jsonSource?.active||this.sourceBlocked()});
+  this.toolbar.querySelectorAll<HTMLButtonElement>('button').forEach(button=>{const action=button.dataset.action;if(action==='JSON')button.disabled=this.sourceBlocked();if(action==='Notebook'||action==='JSON')button.setAttribute('aria-pressed',String((action==='JSON')===!!this.actions.jsonSource?.active));if(['运行全部','创建检查点','比较版本','重启内核','撤销','重做','清除全部输出','清理运行变量'].includes(action??''))button.disabled=!!this.actions.jsonSource?.active||this.sourceBlocked()});
   this.toolbar.querySelectorAll<HTMLButtonElement>('button').forEach(button=>{if(button.dataset.action==='清理运行变量')button.disabled=!!this.actions.jsonSource?.active||kernelState!=='idle'||this.session.running||this.session.busy});if(this.session.outputWarning!==this.lastOutputWarning){this.lastOutputWarning=this.session.outputWarning;if(this.lastOutputWarning)this.showMessage(this.t(this.lastOutputWarning))};
   if(this.environmentLabel){this.environmentLabel.textContent=this.actions.environment();this.environmentLabel.setAttribute('aria-label',this.actions.environment());this.environmentLabel.title=this.actions.environment();}
   if(this.session.running||this.session.busy)this.cancelDrag();
@@ -546,7 +657,7 @@ export class NotebookEditor {
    if(!this.structureChanging&&!this.identities.has(cell))this.identities.set(cell,node.dataset.cellId!);
    const count=node.querySelector('.ipynb-count');if(count)count.textContent=cell.cell_type==='code'?`[${(this.session.running||this.session.busy)&&index===this.session.runningIndex?'*':cell.execution_count??' '}]`:'';
    const output=node.querySelector<HTMLElement>('.ipynb-output');if(output){let renderer=this.outputRenderers.get(output);if(!renderer){renderer=new OutputRenderer(output,html=>this.actions.sanitize(html),this.session.outputOptions,this.t,this.actions.outputMarkdown,{...this.actions.outputActions,imageName:()=>`${this.actions.outputActions?.imageName?.()??'Notebook'}-${Number(node.dataset.index)+1}`});const snapshot=this.outputSnapshots.get(node.dataset.cellId!);if(snapshot)renderer.restoreState(snapshot);this.outputRenderers.set(output,renderer)}renderer.update(cell.outputs??[])}
-   node.querySelectorAll<HTMLButtonElement>('button').forEach(b=>{if(['运行单元格','上移','下移','在下方插入','删除','预览','编辑','清除单元格输出'].includes(b.dataset.action??''))b.disabled=(this.session.running||this.session.busy) || (b.dataset.action==='上移'&&index===0)||(b.dataset.action==='下移'&&index===this.session.notebook.cells.length-1)});
+   node.querySelectorAll<HTMLButtonElement>('button').forEach(b=>{if(['运行单元格','运行到此处','从此处运行','单元格名称','上移','下移','在下方插入','删除','预览','编辑','清除单元格输出'].includes(b.dataset.action??''))b.disabled=(this.session.running||this.session.busy) || (b.dataset.action==='上移'&&index===0)||(b.dataset.action==='下移'&&index===this.session.notebook.cells.length-1)});
    const select=node.querySelector('select');if(select)select.disabled=(this.session.running||this.session.busy);
   });
   if(this.lastRunning!==(this.session.running||this.session.busy)){this.lastRunning=(this.session.running||this.session.busy);}

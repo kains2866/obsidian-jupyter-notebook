@@ -23,7 +23,7 @@
 - **A complete local workflow:** Python environments, package management, interactive input, execution timing, and rich outputs.
 - **A standard file you can keep using elsewhere:** open the same `.ipynb` in Jupyter or VS Code. Properties stay in a Markdown YAML cell; no companion Markdown files are created.
 
-**New in [0.8.0](https://github.com/kains2866/obsidian-jupyter-notebook/releases/tag/0.8.0):** Choose local Jupyter kernels including IJulia; Follow external edits in read-only mode, link to cells and embed saved outputs; Recover from transient indexing failures and limit concurrent Dataview reads. See the [changelog](CHANGELOG.md) for details.
+**New in [0.9.0](https://github.com/kains2866/obsidian-jupyter-notebook/releases/tag/0.9.0):** Get kernel completions, function help and a Python variable explorer; Run ranges of cells, read with code folded, filter and sort tables, and compare session checkpoints; Prevent per-cell output limits from discarding unrelated results. See the [changelog](CHANGELOG.md) for details.
 
 ## Documentation
 
@@ -108,13 +108,24 @@ The list shows each environment's version, dependency status, and whether it is 
 | Preview Markdown | Click the preview icon or press `Shift+Enter` in the editor |
 | Run code | Click the run button to the left of the cell or press `Shift+Enter` |
 | Run all code cells | Click **Run all** in the top toolbar |
+| Run a range | In a code cell’s menu, choose **Run through this cell** or **Run from this cell**. Both include the selected cell and stop on error or interruption. |
 | Save the Notebook | Click the save button or press `⌘/Ctrl+S` |
 | Reorder cells | Drag the left gutter outside the Run button, or use the move-up and move-down buttons |
 | Add a cell | Hover between cells and choose Code or Markdown |
 
 When editing a long cell, its toolbar stays below the top navigation bar and remains within that cell's boundaries. The editing border, active line, matching brackets, and same-word highlights within the current cell use theme colors. Same-word matching is not Python semantic reference analysis.
 
+### Code assistance and version comparison
+
+- With a trusted idle kernel, type an identifier or dot to request completions. Use `Ctrl+Space` to request suggestions, `Shift+Tab` after a function name or opening parenthesis for documentation, and `Esc` to close it. Python keywords are available locally. Typing never starts a kernel.
+- After running Python, open **More actions → Variables**. Search up to 200 variables by name or type. Inspect scalars, container lengths and shapes, with previews of up to five rows and six columns for two-dimensional NumPy arrays and pandas DataFrames. An open panel refreshes after execution. Explicit kernelspecs do not provide this panel.
+- Use **Create checkpoint** and **Compare versions** in the same menu to review differences against the disk file or up to ten in-memory checkpoints. Closing or reloading clears checkpoints. Restore a cell with a unique ID from a checkpoint into the editor and undo as needed. Disk comparisons are read-only and save conflicts still block overwriting.
+
 ### Follow external edits and reference cells
+
+Choose **Focus reading** in read-only mode to keep text and results visible while hiding code. Use **Show code** on individual cells. Search reveals matching code cells.
+
+Set a unique **Cell name** and save to reference `#cell-name=results`. Names are stored in `metadata.name`. Update references after renaming. Append `&output=2` to an embed reference to display just the second saved output. Check the index if output order changes.
 
 Save your work and choose **More actions → Read-only mode**. This tab follows saved changes through Obsidian's native notebook index. Use **Return to editing** to resume editing. If native indexing is unavailable, reopen the file to refresh. An existing idle kernel keeps its variables.
 
@@ -238,6 +249,10 @@ Pending JSON source is included in this device's recovery cache, separately from
 
 ## Outputs and file saving
 
+Each code cell shows its execution time and current session result. Editing the code marks the result as modified. Reopening a file retains saved timings without assuming that the code has run in the current session.
+
+Simple tables with a single header row and multiple data rows support search, column sorting, 25-row pages and an expanded view. Click a header a third time to restore the original order. Copy always includes all rows supplied in the output, in original order. Merged tables keep their static layout. Expand an exception summary to read its traceback.
+
 ### Export formats
 
 Choose **More actions → Export as** to download the current Notebook snapshot, including unsaved edits. Export does not run code, start Python, or save the original file.
@@ -281,7 +296,7 @@ Offscreen recycling considers cell count, source/output size, image count, and e
 
 ## Current limitations
 
-- Python highlighting, import checks and package management target Python environments. Explicit kernelspec selections use plain code editing. Remote servers are not supported.
+- Import checks and package management target Python environments. Explicit kernelspecs support Python, Julia and R highlighting, with plain text for other languages. Remote servers are not supported.
 - Notebook widgets and active JavaScript outputs are not supported. Static SVG within HTML output is filtered for safety; inline stdin prompts are supported.
 - Embedded attachment preview supports PNG, JPEG, GIF, WebP, and sanitized SVG; other MIME types are preserved without preview.
 - Native Notebook indexing uses guarded internal Obsidian interfaces. If unavailable, editing and execution remain available. The core File properties sidebar and Bases are not integrated.

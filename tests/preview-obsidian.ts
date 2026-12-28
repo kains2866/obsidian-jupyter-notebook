@@ -10,5 +10,6 @@ export class Setting {
 }
 
 // The standalone harness has no MathJax; exercise the source fallback.
+export async function loadMathJax():Promise<void>{}
 export function renderMath(_source:string,_display:boolean):HTMLElement{throw new Error('Use Obsidian to preview math')}
 export async function finishRenderMath():Promise<void>{}

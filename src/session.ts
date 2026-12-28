@@ -1,15 +1,32 @@
-import {DEFAULT_OUTPUT_OPTIONS,cacheStreamAppend,outputBytes,exceedsOutputBudget,discardOldOutputs,type OutputOptions} from './output-policy';
+import {DEFAULT_OUTPUT_OPTIONS,cacheLocalOutput,cacheStreamAppend,displayChanges,exceedsOutputBudget,discardOldOutputs,type OutputOptions} from './output-policy';
 import {NotebookHistory,parseNotebook,serializeNotebook,assertUnchanged,editCell,applyOutput,sourceText,type Notebook,type Output} from './notebook';
 export interface Storage {read():Promise<string>;write(text:string,expected:string):Promise<void>}
 export interface Executor {execute(code:string,emit:(output:Output)=>void):Promise<{execution_count:number|null;status:string}>}
 export class NotebookSession {
  readonly history:NotebookHistory;
+ private savedCheckpoints:{notebook:Notebook;time:Date}[]=[];
+ get checkpoints(){return this.savedCheckpoints as readonly {notebook:Notebook;time:Date}[]}
+ checkpoint():void{
+  if(this.running||this.busy)throw new Error('内核正在运行。');
+  if(this.savedCheckpoints[0]?.notebook===this.notebook)return;
+  this.savedCheckpoints.unshift({notebook:this.notebook,time:new Date()});
+  this.savedCheckpoints.length=Math.min(10,this.savedCheckpoints.length);
+ }
  private baseline:string;
  private savedNotebook:Notebook;
  outputOptions:OutputOptions;
  outputWarning="";
  private renderTimer?:number;
  private executionStartedAt?:number;
+ private results=new WeakMap<object,{code:string;state:'success'|'error'}>();
+ executionState(index:number):'running'|'success'|'error'|'modified'|undefined{
+  if(this.runningIndex===index)return 'running';
+  const cell=this.notebook.cells[index];
+  if(cell?.cell_type!=='code')return;
+  const timing=cell.metadata['obsidian-jupyter-notebook'];
+  const result=timing&&typeof timing==='object'?this.results.get(timing):undefined;
+  if(result)return result.code===sourceText(cell)?result.state:'modified';
+ }
  private scheduleChange():void{if(!this.renderTimer)this.renderTimer=window.setTimeout(()=>{this.renderTimer=undefined;this.onChange()},75)}
  private saving?:Promise<void>;
  private linkRenaming?:Promise<void>;
@@ -77,6 +94,7 @@ export class NotebookSession {
   const code=sourceText(cell);
   this.running=true;this.runningIndex=index;this.executionStartedAt=performance.now();
   this.history.replace(editCell(this.notebook,index,{outputs:[],execution_count:null}));this.onChange();
+  let state:'success'|'error'='error';
   let pendingClear=false;let limited=false;let warned=false;this.outputWarning="";
   try{
    const result=await kernel.execute(code,output=>{
@@ -86,17 +104,40 @@ export class NotebookSession {
     const last=this.notebook.cells[index].outputs?.at(-1);
     let candidate=applyOutput(this.notebook,index,output);
     if(output.output_type==='stream'&&last?.output_type==='stream'&&last.name===output.name&&typeof last.text==='string')cacheStreamAppend(last,candidate.cells[index].outputs!.at(-1)!,output.text);
-    const oversized=outputBytes(output)>Math.min(this.outputOptions.warnCellMiB,this.outputOptions.warnNotebookMiB)*1048576;
-    if(exceedsOutputBudget(candidate,index,this.outputOptions)){
-     if(!warned){warned=true;this.outputWarning=this.outputOptions.hardLimit?'输出超过配额，已停止保留后续输出并请求中断。':'输出超过配额，当前输出仍保留。';this.hooks.onWarning?.(this.outputWarning)}
-     if(this.outputOptions.autoDiscardOld&&!oversized){candidate=discardOldOutputs(candidate,index,this.outputOptions,true);this.outputWarning='输出超过配额，已按设置移除旧输出。';this.hooks.onWarning?.(this.outputWarning)}
-     if((this.outputOptions.hardLimit||this.outputOptions.autoDiscardOld) && (oversized||!this.outputOptions.autoDiscardOld||exceedsOutputBudget(candidate,index,this.outputOptions))){limited=true;this.outputWarning='输出超过配额，已停止保留后续输出并请求中断。';this.hooks.onWarning?.(this.outputWarning);void Promise.resolve().then(()=>this.hooks.onLimit?.()).catch(error=>{this.outputWarning+=` ${String(error)}`;this.onChange()});this.scheduleChange();return}
+    const changes=output.output_type==='update_display_data'?displayChanges(this.notebook,candidate):undefined;
+    if(changes&&!changes.cells.length)return;
+    if(!changes)cacheLocalOutput(this.notebook,candidate,index);
+    if(output.output_type!=='clear_output'&&exceedsOutputBudget(candidate,index,this.outputOptions,changes)){
+     const {autoDiscardOld,hardLimit}=this.outputOptions;
+     if(autoDiscardOld)candidate=discardOldOutputs(candidate,index,this.outputOptions,true,changes);
+     limited=(hardLimit||autoDiscardOld)&&exceedsOutputBudget(candidate,index,this.outputOptions,changes);
+     if(!warned||limited){
+      warned=true;
+      this.outputWarning=limited?'输出超过配额，已停止保留后续输出并请求中断。':
+       autoDiscardOld?'输出超过配额，已按设置移除旧输出。':'输出超过配额，当前输出仍保留。';
+      this.hooks.onWarning?.(this.outputWarning);
+     }
+     if(limited){
+      void Promise.resolve().then(()=>this.hooks.onLimit?.()).catch(error=>{this.outputWarning+=` ${String(error)}`;this.onChange()});
+      this.scheduleChange();return;
+     }
     }
     this.history.replace(candidate);this.scheduleChange();
    });
    this.history.replace(editCell(this.notebook,index,{execution_count:result.execution_count}));
-   return result.status;
-  }finally{const current=this.notebook.cells[index];const existing=current.metadata['obsidian-jupyter-notebook'];const metadata=existing&&typeof existing==='object'&&!Array.isArray(existing)?existing:{};this.history.replace(editCell(this.notebook,index,{metadata:{...current.metadata,'obsidian-jupyter-notebook':{...metadata,duration_seconds:this.executionSeconds(index)}}}));this.executionStartedAt=undefined;if(this.renderTimer){window.clearTimeout(this.renderTimer);this.renderTimer=undefined}this.running=false;this.runningIndex=null;this.onChange()}
+   if(!limited&&result.status==='ok')state='success';
+   return limited?'error':result.status;
+  }finally{
+   const current=this.notebook.cells[index];
+   const existing=current.metadata['obsidian-jupyter-notebook'];
+   const metadata=existing&&typeof existing==='object'&&!Array.isArray(existing)?existing:{};
+   const timing={...metadata,duration_seconds:this.executionSeconds(index)};
+   this.results.set(timing,{code,state});
+   this.history.replace(editCell(this.notebook,index,{metadata:{...current.metadata,'obsidian-jupyter-notebook':timing}}));
+   this.executionStartedAt=undefined;
+   if(this.renderTimer){window.clearTimeout(this.renderTimer);this.renderTimer=undefined}
+   this.running=false;this.runningIndex=null;this.onChange();
+  }
  }
 }
 

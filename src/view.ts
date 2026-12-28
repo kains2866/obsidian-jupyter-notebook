@@ -8,7 +8,7 @@ import {decodeNotebookAttachment} from './notebook-attachments';
 import {bindNotebookAttachments,sanitizeNotebookSvg,type AttachmentError} from './notebook-attachments';
 import {resolveNotebookNavigation} from './notebook-navigation';
 import {cellReference,locateCell} from './cell-reference';
-import type {KernelChoice} from './kernel-picker';
+import {kernelLanguage,type KernelChoice} from './kernel-picker';
 import {projectNotebookMarkdown} from './notebook-markdown';
 import {IncrementalImportChecker} from './import-check';
 import {RecoveryDrafts,recoveryHash,type RecoveryDraft} from './recovery-drafts';
@@ -41,6 +41,20 @@ export class NotebookView extends FileView{
  private kernelPython:string;
  private namedKernel?:KernelChoice;
  private readOnly=false;
+ private focusReading=false;
+ private completing=false;
+ private queryKernel:import('./kernel').EditorQuery=async(op,code='',cursor=0)=>{
+  const client=this.kernel,session=this.session;
+  const available=()=>this.trustedSession&&!this.disposed&&!this.jsonBlocked()&&!this.jsonSource?.active&&
+   !this.confirmingRestart&&!this.removalUnlock&&this.kernel===client&&this.session===session&&client?.isAlive;
+  if(!session||!client||!available()||code.length>65536||(op==='variables'&&this.namedKernel))return;
+  if(op==='complete'&&this.completing)return;
+  if(op==='complete')this.completing=true;
+  try{
+   const result=await (op==='variables'?client.variables():client[op](code,cursor));
+   if(available())return result;
+  }finally{if(op==='complete')this.completing=false}
+ };
  private kernelBridgePython?:string;
  private confirmingRestart=false;
  private closing=false;private disposed=false;private executingCell=false;private runAllActive=false;private stopAll=false;
@@ -59,7 +73,7 @@ export class NotebookView extends FileView{
  getIcon():string{return 'notebook-pen'}
  getOutlineNotebook():Notebook|undefined{return !this.disposed&&!this.loadingNotebook?this.session?.notebook:undefined}
  async onLoadFile(file:TFile):Promise<void>{
-  this.namedKernel=undefined;this.readOnly=false;
+  this.namedKernel=undefined;this.readOnly=false;this.focusReading=false;
   if(this.jsonSource?.dirty){const wasLoading=this.loadingNotebook;this.loadingNotebook=true;try{await this.flushRecovery(true)}catch(error){this.loadingNotebook=wasLoading;throw error}}
   this.disposed=false;this.loadingNotebook=true;this.navigationGeneration++;this.importSources=[];this.importChecker.clear();
   const loadGeneration=++this.fileLoadGeneration;
@@ -74,7 +88,7 @@ export class NotebookView extends FileView{
   const session=this.session,editor=this.editor,state=this.pendingNavigation;
   if(this.disposed||this.loadingNotebook||!session||!editor||state===undefined)return;
   const generation=this.navigationGeneration,notebook=session.notebook;
-  if(state&&typeof state==='object'&&'subpath' in state&&typeof state.subpath==='string'&&/^#cell(?:-index)?=/.test(state.subpath)){
+  if(state&&typeof state==='object'&&'subpath' in state&&typeof state.subpath==='string'&&/^#cell(?:-index|-name)?=/.test(state.subpath)){
    const index=locateCell(notebook.cells,state.subpath);this.pendingNavigation=undefined;
    if(index===undefined)editor.showMessage(this.t('找不到单元格。'));else editor.revealReference(index);
    return;
@@ -103,9 +117,11 @@ export class NotebookView extends FileView{
    codeBackground:this.plugin.settings.codeBackground,executionActive:()=>this.executingCell||this.runAllActive,
    readOnly:Platform.isMobile||this.readOnly,save:()=>this.save(),saveCopy:()=>this.saveCopy(),exportNotebook:format=>this.exportNotebook(format),reload:()=>this.reload(),
    toggleReadOnly:Platform.isMobile?undefined:()=>this.toggleReadOnly(),
-   namedKernel:!!this.namedKernel,chooseKernel:()=>this.chooseKernel(),
+   queryKernel:this.queryKernel,focusReading:this.focusReading,setFocusReading:value=>{this.focusReading=value},
+   namedKernel:!!this.namedKernel,kernelLanguage:this.namedKernel?kernelLanguage(this.namedKernel):'python',chooseKernel:()=>this.chooseKernel(),
+   diskText:async()=>{const file=this.file;if(!file||session!==this.session)throw new Error(this.t('Notebook 已关闭或切换。'));return this.app.vault.read(file)},
    copyReference:(index,embed)=>this.copyReference(index,embed),
-   run:index=>this.run(index),runAll:()=>this.runAll(),interrupt:()=>this.interrupt(),restart:()=>this.restart(),
+   run:index=>this.run(index),runAll:(start,end)=>this.runAll(start,end),interrupt:()=>this.interrupt(),restart:()=>this.restart(),
    kernelState:()=>this.starting?'starting':this.kernel?.isAlive===false?'stopped':this.session?.running?'busy':this.kernel?'idle':'stopped',lastExecution:()=>this.kernel?.isAlive===false&&this.lastExecution!=='error'?undefined:this.lastExecution&&this.lastExecutionCode!==undefined&&this.lastExecutionCode!==JSON.stringify(session.notebook.cells.filter(cell=>cell.cell_type==='code').map(sourceText))?'modified':this.lastExecution,clearVariables:()=>this.restart(true),
    environment:()=>this.namedKernel?.label??environmentName(this.kernelPython,this.t),chooseEnvironment:()=>this.chooseEnvironment(),
    sanitize:html=>sanitizeHTMLToDom(html),clearMarkdown:()=>this.clearMarkdown(),disposeMarkdown:parent=>this.disposeMarkdown(parent),
@@ -128,7 +144,9 @@ export class NotebookView extends FileView{
  private async copyReference(index:number,embed:boolean):Promise<void>{
   if(!this.file||!this.session)return;
   if(this.session.dirty)throw new Error(this.t('请先保存 Notebook。'));
-  const ref=cellReference(this.session.notebook.cells,index),path=this.file.path+ref;
+  const cells=this.session.notebook.cells,name=cells[index]?.metadata.name;
+  const named=typeof name==='string'?`#cell-name=${name}`:'';
+  const ref=named&&locateCell(cells,named)===index?named:cellReference(cells,index),path=this.file.path+ref;
   await navigator.clipboard.writeText(embed?'```ipynb\n'+path+'\n```':`[[${path}]]`);
   new Notice(this.t(ref.startsWith('#cell-index=')?'已复制序号引用，调整顺序后请更新引用。':'已复制引用。'));
  }
@@ -422,6 +440,7 @@ export class NotebookView extends FileView{
   this.guardRemoval();
   if(!this.session||this.disposed)return;
   if(this.runAllActive||this.session.running||this.session.busy)throw new Error(this.t('正在执行其他单元格。'));
+  this.stopAll=false;
   await this.runCell(index);
  }
  private async runCell(index:number):Promise<string>{
@@ -429,9 +448,10 @@ export class NotebookView extends FileView{
   const session=this.session;if(!session||session.notebook.cells[index]?.cell_type!=='code')return 'ok';
   const codeSnapshot=JSON.stringify(session.notebook.cells.filter(cell=>cell.cell_type==='code').map(sourceText));
   let executionStarted=false;const unlock=session.lock();
-  try{if(!await this.ensureNotebookTrust(session))return 'cancelled';
+  try{if(!await this.ensureNotebookTrust(session)||this.stopAll)return 'cancelled';
    this.executingCell=true;this.editor?.refresh?.();
    const kernel=await this.getKernel();
+   if(this.stopAll)return 'cancelled';
    if(this.disposed||this.session!==session)throw new Error(this.t('Notebook 已关闭或切换。'));
    if(codeSnapshot!==JSON.stringify(session.notebook.cells.filter(cell=>cell.cell_type==='code').map(sourceText)))throw new Error(this.t('确认期间代码已改变，请重新运行并检查代码。'));
    unlock();this.lastExecution=undefined;
@@ -467,12 +487,17 @@ export class NotebookView extends FileView{
   const {showDependencies}=await import('./dependency-modal');
   try{await showDependencies(this.app,{...this.plugin.getEnvironmentPickerOptions(),vaultRoot:root,configDir:this.app.vault.configDir,deviceId:this.plugin.deviceId,currentPython:this.kernelPython,translate:this.t,chooseManaged:()=>this.chooseEnvironment()},query)}finally{this.scheduleImportCheck(true)}
  }
- private async runAll():Promise<void>{
+ private async runAll(start=0,end=Infinity):Promise<void>{
   this.requireDesktop();this.guardJson();
   this.guardRemoval();
   if(!this.session||this.session.running||this.session.busy||this.runAllActive)throw new Error(this.t('内核正在运行。'));
   this.runAllActive=true;this.stopAll=false;
-  try{for(let i=0;i<this.session.notebook.cells.length&&!this.stopAll&&!this.disposed;i++){if(await this.runCell(i)!=='ok')break}}finally{this.runAllActive=false;this.editor?.refresh?.()}
+  const session=this.session;
+  try{
+   for(let i=start;i<=end&&i<session.notebook.cells.length;i++){
+    if(this.stopAll||this.disposed||this.session!==session||await this.runCell(i)!=='ok')break;
+   }
+  }finally{this.runAllActive=false;this.editor?.refresh?.()}
  }
  private async interrupt():Promise<void>{this.stopAll=true;if(this.kernel)await this.kernel.interrupt();else if(this.starting)throw new Error(this.t('内核仍在启动，请稍后重试。'))}
  private async restart(clearVariables=false):Promise<void>{

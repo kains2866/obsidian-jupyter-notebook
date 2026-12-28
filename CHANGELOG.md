@@ -1,14 +1,28 @@
 ---
 title: Obsidian Jupyter Notebook 更新记录
 created: 2026-10-13
-updated: 2026-12-24
-version: "0.8.0"
+updated: 2026-12-28
+version: "0.9.0"
 status: readyForReview
 scope:
   - obsidian-ipynb
 ---
 
 # 更新记录
+
+## [0.9.0] - 2026-12-28
+
+- 新增内核补全、函数说明和 Python 变量查看器
+- 支持分段运行、专注阅读、表格筛选排序和会话检查点
+- 修复单格输出超限时可能清除其他单元格结果的问题
+- 新增独立单元格状态、错误堆栈折叠、命名引用、指定输出嵌入及 Julia 和 R 高亮
+- 改善分栏布局和流式输出配额检查。检查点仅保留在当前会话，关闭或重新加载时清除
+
+- Get kernel completions, function help and a Python variable explorer
+- Run ranges of cells, read with code folded, filter and sort tables, and compare session checkpoints
+- Prevent per-cell output limits from discarding unrelated results
+- Track cell results, expand tracebacks, link to named cells and embed individual outputs. Add Julia and R highlighting.
+- Improve split-pane layouts and streaming output accounting. Checkpoints are kept in memory until the notebook is closed or reloaded.
 
 ## [0.8.0] - 2026-12-24
 

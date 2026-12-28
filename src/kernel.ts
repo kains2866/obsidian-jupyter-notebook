@@ -4,7 +4,11 @@ import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child
 export interface KernelInputRequest { prompt: string; password: boolean }
 type InputHandler = (request: KernelInputRequest, signal: AbortSignal) => Promise<string | null>;
 type Output = Record<string, unknown>;
-type Reply = { id: string; event: string; output?: Output; execution_count?: number | null; status?: string; message?: string; prompt?: string; password?: boolean; token?: string };
+export type QueryOperation='complete'|'inspect'|'variables';
+export interface VariableRow {name:string;type:string;value:string;preview:string[][]}
+export interface EditorReply {matches?:string[];start?:number;end?:number;info?:string;variables?:VariableRow[]}
+export type EditorQuery=(operation:QueryOperation,code?:string,cursor?:number)=>Promise<EditorReply|undefined>;
+type Reply = EditorReply & { id: string; event: string; output?: Output; execution_count?: number | null; status?: string; message?: string; prompt?: string; password?: boolean; token?: string };
 type Pending = { resolve: (reply: Reply) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; onOutput?: (output: Output) => void; onInput?: InputHandler; controller?: AbortController; inputToken?: string };
 
 export class KernelClient {
@@ -54,6 +58,10 @@ export class KernelClient {
     this.executionQueue = execution.catch(() => undefined);
     return execution;
   }
+
+  complete(code:string,cursor:number){return this.request('complete',{code,cursor},undefined,6000)}
+  inspect(code:string,cursor:number){return this.request('inspect',{code,cursor},undefined,6000)}
+  variables(){return this.request('variables',{},undefined,7000)}
 
   async interrupt(): Promise<void> {
     for (const pending of this.pending.values()) pending.controller?.abort();
@@ -116,6 +124,10 @@ export class KernelClient {
     }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
+        // Optional editor queries must never terminate a user's live kernel.
+        if(op==='complete'||op==='inspect'||op==='variables'){
+          this.pending.delete(id);reject(new Error(`Kernel ${op} timed out`));return;
+        }
         if (this.process === child) this.protocolFailure(new Error(`Kernel ${op} timed out`));
       }, timeout);
       this.pending.set(id, { resolve, reject, timer, onOutput, onInput, ...(op === 'execute' ? {controller: new AbortController()} : {}) });

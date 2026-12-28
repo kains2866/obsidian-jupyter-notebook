@@ -1,4 +1,24 @@
 .ipynb-output-item { min-width: 0; }
+.ipynb-output-item:has(> pre, > .ipynb-traceback) { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; align-items: start; }
+.ipynb-output-item:has(> pre, > .ipynb-traceback) > .ipynb-output-actions { padding: 0; }
+.ipynb-traceback summary { color: var(--text-error); font-weight: 600; overflow-wrap: anywhere; cursor: pointer; padding: 4px 0; }
+.ipynb-table-panel .ipynb-output-table-scroll { max-height: min(45vh,420px); overflow: auto; }
+.ipynb-table-panel table { min-width: 100%; }
+.ipynb-table-panel tbody tr:hover { background: var(--background-secondary); }
+.ipynb-table-panel th { text-align: left; }
+.ipynb-table-tools input::placeholder { color: var(--text-muted); }
+.ipynb-table-panel thead { position: sticky; top: 0; background: var(--background-secondary); z-index: 1; }
+.ipynb-table-panel thead button { font: inherit; color: inherit; padding: 0 4px; }
+.ipynb-table-panel thead button::after { content: '↕'; color: var(--text-muted); }
+.ipynb-table-panel [aria-sort=ascending] button::after { content: '↑'; }
+.ipynb-table-panel [aria-sort=descending] button::after { content: '↓'; }
+.ipynb-table-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; font-size: var(--font-ui-smaller); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.ipynb-table-tools input { flex: 1 1 120px; width: 0; min-width: min(100%,100px); max-width: 240px; border-radius: 6px; padding: 4px 8px; border: 1px solid var(--background-modifier-border); color: var(--text-normal); background: var(--background-primary); }
+.ipynb-table-tools span { margin-right: auto; padding-inline: 4px; }
+.ipynb-table-tools button[hidden] { display: none; }
+.ipynb-table-dialog { width: 94vw; height: 90vh; padding: 16px; border: 1px solid var(--background-modifier-border); border-radius: 10px; color: var(--text-normal); background: var(--background-primary); }
+.ipynb-table-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.ipynb-table-dialog .ipynb-output-table-scroll { max-height: calc(90vh - 100px); }
 .ipynb-output-table-scroll { max-width: 100%; overflow-x: auto; }
 .ipynb-output-table-scroll:focus-visible, .ipynb-output-action:focus-visible, .ipynb-output-image-button:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
 .ipynb-output-image-button { display: block; max-width: 100%; height: auto; padding: 0; border: 0; background: transparent; cursor: zoom-in; box-shadow: none; }

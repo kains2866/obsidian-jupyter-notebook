@@ -1,5 +1,12 @@
 const trust=vi.hoisted(()=>({isNotebookTrusted:vi.fn(async()=>true),rememberNotebookTrust:vi.fn(async()=>{}),notebookCodeDigest:(n:any)=>JSON.stringify(n.cells.filter((c:any)=>c.cell_type==='code').map((c:any)=>c.source))}));
 vi.mock('../src/notebook-trust',()=>trust);
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {afterAll} from 'vitest';
+const drafts=mkdtempSync(join(tmpdir(),'notebook-view-'));
+afterAll(()=>rmSync(drafts,{recursive:true,force:true}));
+vi.mock('../src/recovery-cache',()=>({recoveryCacheDirectory:()=>drafts}));
 vi.mock('../src/script-assets',()=>({ensurePythonScripts:async(directory:string)=>({bridge:directory+'/kernel_bridge.py',checker:directory+'/import_check.py'})}));
 import {describe,it,expect,vi} from 'vitest';
 vi.mock('../src/native-properties',()=>({NotebookPropertiesEditor:class{constructor(_app:any,_leaf:any,_parent:any,_host:any,public hooks:any){}update=vi.fn();setDisabled=vi.fn();destroy=vi.fn()}}));
@@ -316,4 +323,33 @@ it('unchanged code still offers dependency installation after a previously avail
  installed=false;await view.run(0);
  expect(check).not.toHaveBeenCalled();expect(showDependencyNotice).toHaveBeenCalledOnce();expect(showDependencyNotice.mock.calls[0][0]).toBe('pandas');
  await showDependencyNotice.mock.calls[0][2]();expect(view.openDependencyManager).toHaveBeenCalledWith('pandas');
+});
+it('runs inclusive cell ranges in either direction',async()=>{
+ const {view}=setup();
+ for(const i of [1,2])view.session.structure(insertCell(view.session.notebook,i,newCell('code')));
+ view.runCell=vi.fn(async()=> 'ok');
+ await view.runAll(0,1);expect(view.runCell.mock.calls).toEqual([[0],[1]]);
+ view.runCell.mockClear();await view.runAll(1);expect(view.runCell.mock.calls).toEqual([[1],[2]]);
+});
+it('does not execute a pending range after interrupt during kernel acquisition',async()=>{
+ const {view}=setup();const execute=vi.fn(async()=>({status:'ok',execution_count:1}));
+ view.getKernel=async()=>{await view.interrupt();return {execute}};
+ await view.runAll(0,0);expect(execute).not.toHaveBeenCalled();expect(view.session.busy).toBe(false);
+ view.getKernel=async()=>({execute});await view.run(0);expect(execute).toHaveBeenCalledOnce();
+});
+it('interrupt during trust confirmation cancels the pending cell before startup',async()=>{
+ const {view}=setup();view.getKernel=vi.fn(async()=>({execute:vi.fn(async()=>({status:'ok',execution_count:1}))}));
+ view.ensureNotebookTrust=async()=>{await view.interrupt();return true};
+ await view.run(0);expect(view.getKernel).not.toHaveBeenCalled();expect(view.session.busy).toBe(false);
+});
+it('queries only a trusted idle kernel and drops stale replies',async()=>{
+ const {view}=setup();view.getKernel=vi.fn();
+ const complete=vi.fn(async()=>({matches:['abc'],start:0,end:1}));
+ view.kernel={isAlive:true,complete};
+ expect(await view.queryKernel('complete','a',1)).toBeUndefined();
+ view.trustedSession=true;view.session.running=true;
+ expect(await view.queryKernel('complete','a',1)).toBeUndefined();
+ expect(complete).not.toHaveBeenCalled();view.session.running=false;
+ const reply=view.queryKernel('complete','a',1);view.kernel=undefined;
+ expect(await reply).toBeUndefined();expect(complete).toHaveBeenCalledOnce();expect(view.getKernel).not.toHaveBeenCalled();
 });

@@ -31,7 +31,8 @@ export function registerNotebookEmbeds(plugin: Plugin, t: Translator): void {
           event.preventDefault();event.stopPropagation();
           void workspace.getLeaf(event.metaKey||event.ctrlKey?'tab':false).openFile(file,{eState:{subpath:target.ref}});
         });
-        const outputs = cells[index].outputs;
+        const saved = cells[index].outputs;
+        const outputs = target.output?saved?.slice(target.output-1,target.output):saved;
         if (!outputs?.length) { el.createDiv({text:t('没有已保存的输出。')}); return }
         renderer = new OutputRenderer(el.createDiv({cls:'ipynb-output'}),sanitizeHTMLToDom,undefined,t);
         renderer.update(outputs);

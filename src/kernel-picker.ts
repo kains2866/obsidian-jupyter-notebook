@@ -2,13 +2,20 @@ import {Modal,Setting,type App} from 'obsidian';
 import {execFile} from 'node:child_process';
 import type {Translator} from './i18n';
 
-export interface KernelChoice {name:string;label:string}
+export interface KernelChoice {name:string;label:string;language?:string}
+export function kernelLanguage(kernel:KernelChoice):'python'|'julia'|'r'|'plain'{
+ const language=(kernel.language||kernel.name).toLowerCase();
+ if(/^i?julia(?:-|$)/.test(language))return 'julia';
+ if(/^(ir|r)(?:-|$)/.test(language))return 'r';
+ if(/^python(?:\d|-|$)/.test(language))return 'python';
+ return 'plain';
+}
 
 export async function listKernels(python:string):Promise<KernelChoice[]> {
   const script = `import json
 from jupyter_client.kernelspec import KernelSpecManager
 specs = KernelSpecManager().get_all_specs()
-print(json.dumps([dict(name=k,label=v['spec'].get('display_name') or k) for k,v in specs.items()]))`;
+print(json.dumps([dict(name=k,label=v['spec'].get('display_name') or k,language=str(v['spec'].get('language') or '')) for k,v in specs.items()]))`;
   const raw = await new Promise<string>((resolve,reject)=>{
     execFile(python,['-I','-c',script],{timeout:15000,maxBuffer:1024*1024,windowsHide:true},(error,stdout)=>{
       if(error)reject(new Error(error.message));else resolve(stdout);

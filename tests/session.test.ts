@@ -3,6 +3,17 @@ import {NotebookSession} from '../src/session';
 import {editCell,newCell,insertCell,sourceText} from '../src/notebook';
 const initial=JSON.stringify({nbformat:4,nbformat_minor:5,metadata:{},cells:[{id:'a',cell_type:'code',source:'1+1',metadata:{},outputs:[],execution_count:null}]});
 describe('保存与运行状态',()=>{
+ it('tracks individual results through edits and undo without serializing code snapshots',async()=>{
+  const s=new NotebookSession(initial);s.structure(insertCell(s.notebook,1,newCell('code')));
+  for(const i of [0,1])await s.run(i,{execute:async()=>{
+   expect(s.executionState(i)).toBe('running');return {status:i?'error':'ok',execution_count:i+1};
+  }});
+  s.change(editCell(s.notebook,0,{source:'changed'}));
+  expect(s.executionState(0)).toBe('modified');expect(s.executionState(1)).toBe('error');
+  s.undo();expect(s.executionState(0)).toBe('success');
+  expect(new NotebookSession(JSON.stringify(s.notebook)).executionState(0)).toBeUndefined();
+  s.clearOutputs(0);expect(s.executionState(0)).toBeUndefined();
+ });
  it('保存修改且恢复干净状态',async()=>{let disk=initial;const s=new NotebookSession(initial);s.change(editCell(s.notebook,0,{source:'2+2'}));expect(s.dirty).toBe(true);await s.save({read:async()=>disk,write:async v=>{disk=v}});expect(sourceText(JSON.parse(disk).cells[0])).toBe('2+2');expect(s.dirty).toBe(false)});
  it('冲突时拒绝写入，编辑仍保留',async()=>{let writes=0;const s=new NotebookSession(initial);s.change(editCell(s.notebook,0,{source:'3'}));await expect(s.save({read:async()=>initial+' ',write:async()=>{writes++}})).rejects.toThrow(/外部/);expect(writes).toBe(0);expect(s.dirty).toBe(true)});
  it('保存中继续编辑不会错误清除 dirty',async()=>{const s=new NotebookSession(initial);s.change(editCell(s.notebook,0,{source:'2'}));await s.save({read:async()=>initial,write:async()=>{s.change(editCell(s.notebook,0,{source:'3'}))}});expect(s.dirty).toBe(true)});

@@ -13,13 +13,15 @@ const server=createServer(async(req,res)=>{try{
  if(req.url==='/stdin'&&req.method==='POST'){let body='';for await(const chunk of req){body+=chunk;if(body.length>1e6)throw new Error('Input too large')}const {token,value}=JSON.parse(body);inputs.get(token)?.(value);res.end('{}');return}
  if(req.url==='/kernel'&&req.method==='POST'){
  let body='';for await(const chunk of req){body+=chunk;if(body.length>8e6)throw new Error('请求过大')}
- const {op,code}=JSON.parse(body);let result;
+ const {op,code,cursor}=JSON.parse(body);let result;
  if(op==='execute'){
   res.setHeader('Content-Type','application/x-ndjson');const send=event=>res.write(JSON.stringify(event)+'\n');
   result=await kernel.execute(code,output=>send({event:'output',output}),async(request,signal)=>new Promise(resolve=>{const token=randomUUID();const finish=value=>{inputs.delete(token);signal.removeEventListener('abort',abort);resolve(value)};const abort=()=>finish(null);inputs.set(token,finish);signal.addEventListener('abort',abort,{once:true});send({event:'input',token,request})}));
   send({event:'result',...result});res.end();return;
  }
  else if(op==='interrupt'){await kernel.interrupt();result={ok:true}}
+ else if(op==='complete'||op==='inspect')result=await kernel[op](code,cursor);
+ else if(op==='variables')result=await kernel.variables();
  else if(op==='restart'){await kernel.restart();result={ok:true}}
  else throw new Error('未知操作');
  res.setHeader('Content-Type','application/json');res.end(JSON.stringify(result));return;

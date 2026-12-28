@@ -41,3 +41,7 @@ it('rejects unsafe paths before reading and handles missing cells and broken JSO
  s.read.mockResolvedValue('{');await s.mount();expect(s.el.setText).toHaveBeenCalledWith('无法读取 Notebook 输出。');
  expect(render.update).not.toHaveBeenCalled();
 });
+it('embeds a selected saved output without running code',async()=>{
+ const s=setup();const second={...output,text:'second'};s.read.mockResolvedValue(book([output,second]));
+ await s.mount('demo.ipynb#cell=calc&output=2');expect(render.update).toHaveBeenCalledWith([second]);
+});

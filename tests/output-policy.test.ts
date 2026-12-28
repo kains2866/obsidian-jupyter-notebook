@@ -1,6 +1,50 @@
 import {it,expect} from 'vitest';
 import {DEFAULT_OUTPUT_OPTIONS,outputBytes,outputUsage,discardOldOutputs} from '../src/output-policy';
 import {NotebookSession} from '../src/session';
+it.each(['autoDiscardOld','hardLimit'])('leaves oversized saved cells alone during unrelated output (%s)',async flag=>{
+ const n=JSON.parse(initial);n.cells[0].outputs[0].text='saved'.repeat(80);
+ n.cells.push({...n.cells[0],outputs:[]});
+ const s=new NotebookSession(JSON.stringify(n),{[flag]:true,warnCellMiB:100/1048576});
+ const saved=s.notebook.cells[0];
+ const status=await s.run(1,{execute:async(_,emit)=>{emit({output_type:'stream',text:'small'});return {status:'ok',execution_count:2}}});
+ expect(status).toBe('ok');expect(s.notebook.cells[0]).toBe(saved);expect(s.outputWarning).toBe('');
+});
+it('keeps the last valid cross-cell display when the updated display itself cannot fit',async()=>{
+ const n=JSON.parse(initial);const transient={display_id:'shared'};
+ const previous={output_type:'display_data',data:{'text/plain':'a'},metadata:{},transient};
+ n.cells[0].outputs=[previous];n.cells.push({...n.cells[0],outputs:[]});
+ const update={output_type:'update_display_data',data:{'text/plain':'x'.repeat(100)},metadata:{},transient};
+ const s=new NotebookSession(JSON.stringify(n),{autoDiscardOld:true,warnCellMiB:160/1048576});
+ const status=await s.run(1,{execute:async(_,emit)=>{emit(update);return {status:'ok',execution_count:2}}});
+ expect(status).toBe('error');expect(s.notebook.cells[0].outputs).toEqual([previous]);
+});
+it('protects every updated display while trimming earlier outputs',async()=>{
+ const n=JSON.parse(initial);const transient={display_id:'shared'};
+ const display={output_type:'display_data',data:{'text/plain':'a'},metadata:{},transient};
+ const old={output_type:'stream',text:'x'.repeat(35)};
+ n.cells[0].outputs=[display,old];n.cells.push({...n.cells[0],outputs:[]});
+ const data={'text/plain':'x'.repeat(60)};
+ const s=new NotebookSession(JSON.stringify(n),{autoDiscardOld:true,warnCellMiB:205/1048576});
+ await s.run(1,{execute:async(_,emit)=>{emit({output_type:'update_display_data',data,metadata:{},transient});return {status:'ok',execution_count:2}}});
+ expect(s.notebook.cells[0].outputs).toEqual([{...display,data}]);
+});
+it('does not falsely announce an interrupt when automatic trimming succeeds',async()=>{
+ const notices:string[]=[];
+ const s=new NotebookSession(initial,{autoDiscardOld:true,hardLimit:true,warnCellMiB:120/1048576},{onWarning:w=>notices.push(w)});
+ await s.run(0,{execute:async(_,emit)=>{for(const name of ['stdout','stderr'])emit({output_type:'stream',name,text:'x'.repeat(30)});return {status:'ok',execution_count:1}}});
+ expect(notices).toEqual(['输出超过配额，已按设置移除旧输出。']);
+});
+it('limits a single cell before considering unrelated outputs',async()=>{
+ const notebook=JSON.parse(initial);notebook.cells.push({...notebook.cells[0],outputs:[]});
+ const session=new NotebookSession(JSON.stringify(notebook),{autoDiscardOld:true,warnCellMiB:180/1048576});
+ const original=session.notebook.cells[0];
+ await session.run(1,{execute:async(_,emit)=>{
+  for(const name of ['stdout','stderr'])emit({output_type:'stream',name,text:'x'.repeat(60)});
+  return {status:'ok',execution_count:1};
+ }});
+ expect(session.notebook.cells[0]).toBe(original);
+ expect(session.notebook.cells[1].outputs?.map(o=>o.name)).toEqual(['stderr']);
+});
 const initial=JSON.stringify({nbformat:4,nbformat_minor:5,metadata:{},cells:[{cell_type:'code',source:'',metadata:{},outputs:[{output_type:'stream',text:'old'}],execution_count:1}]});
 it('配额按 UTF-8 输出数据字节计数',()=>{const output={output_type:'stream',text:'中文'};expect(outputBytes(output)).toBe(new TextEncoder().encode(JSON.stringify(output)).length);expect(outputUsage(new NotebookSession(initial).notebook,0).cell).toBeGreaterThan(0)});
 it('加载时不自动删除输出',()=>{const session=new NotebookSession(initial,{autoDiscardOld:true,warnCellMiB:0});expect(session.notebook.cells[0].outputs).toHaveLength(1)});

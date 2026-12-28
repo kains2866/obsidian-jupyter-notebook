@@ -40,7 +40,25 @@ export class OutputRenderer {
  private disposeBlock(block:HTMLElement):void{block.querySelectorAll('img').forEach(img=>this.observer?.unobserve(img));this.previews.get(block)?.();this.previews.delete(block);this.markdownDisposers.get(block)?.();this.markdownDisposers.delete(block)}
  private makeBlock(output:Output):HTMLElement{
   const block=this.content.createDiv();block.className='ipynb-output-item';
-  if(output.output_type==='stream'||output.output_type==='error'){const pre=block.createEl('pre');pre.textContent=output.output_type==='stream'?outputText(output.text):outputText(Array.isArray(output.traceback)?output.traceback.join('\n'):`${outputText(output.ename)}: ${outputText(output.evalue)}`).replace(new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]`,'g'),'');if(output.output_type==='error'||output.name==='stderr')pre.className='ipynb-error';block.append(pre);this.textActions(block,()=>pre.textContent??'');return block}
+  if(output.output_type==='error'){
+   const clean=(text:string)=>text.replace(new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]`,'g'),'');
+   const summary=clean([outputText(output.ename),outputText(output.evalue)].filter(Boolean).join(': '));
+   const trace=clean(Array.isArray(output.traceback)?output.traceback.join('\n'):outputText(output.traceback));
+   const content=trace||summary||this.t('运行失败');
+   let parent:HTMLElement=block;
+   if(trace&&trace!==summary&&summary){
+    parent=block.createEl('details');parent.className='ipynb-traceback';
+    parent.createEl('summary').textContent=summary;
+    parent.addEventListener('toggle',()=>this.updateCollapse());
+   }
+   const pre=parent.createEl('pre');pre.className='ipynb-error';pre.textContent=content;
+   this.textActions(block,()=>content);return block;
+  }
+  if(output.output_type==='stream'){
+   const pre=block.createEl('pre');pre.textContent=outputText(output.text);
+   if(output.name==='stderr')pre.className='ipynb-error';
+   this.textActions(block,()=>pre.textContent??'');return block;
+  }
   const data=output.data as Record<string,unknown>|undefined;if(!data)return block;
   const mime=['image/png','image/jpeg'].find(type=>typeof data[type]==='string'||Array.isArray(data[type]));
   if(mime){const img=block.createEl('img');const source=`data:${mime};base64,${outputText(data[mime])}`;img.alt=this.t('Notebook 输出图像');img.loading=this.options.lazyImages?'lazy':'eager';img.addEventListener('load',()=>this.updateCollapse());img.addEventListener('error',()=>this.updateCollapse());const dimensions=outputImageDimensions(output,mime);if(dimensions){img.setAttribute('width',String(dimensions.width));img.setAttribute('height',String(dimensions.height))}if(this.observer){img.dataset.source=source;this.observer.observe(img)}else img.src=source;const enlarge=block.createEl('button');enlarge.type='button';enlarge.className='ipynb-output-image-button';enlarge.setAttribute('aria-label',this.t('放大图像'));enlarge.append(img);enlarge.addEventListener('click',()=>{this.previews.get(block)?.();try{this.previews.set(block,enlargeOutputImage(img,source,this.t))}catch{const error=block.createDiv();error.setAttribute('role','alert');error.textContent=this.t('图像预览失败，请重试')}});this.action(block,'保存图像',()=>this.save(source,mime,outputImageFilename(output,mime,`${this.actions.imageName?.()??'output'}-${this.records.filter(record=>{const data=record.output.data as Record<string,unknown>|undefined;return data?.['image/png']||data?.['image/jpeg']}).findIndex(record=>record.block===block)+1}`),block))}

@@ -68,6 +68,28 @@ class BridgeTest(unittest.TestCase):
             if item['event'] == event:
                 return results
 
+    def test_assistance_is_bounded_and_does_not_advance_history(self):
+        self.send('execute', code='class Custom:\n    def __repr__(self): raise RuntimeError()\nitem=Custom()\nnotebook_answer=42\nlong_text="x"*10000\narray_items=list(range(200))')
+        first = self.until('result')[-1]['execution_count']
+        for op, params in [('variables', {}), ('complete', {'code': 'notebook_ans', 'cursor': 12}),
+                           ('inspect', {'code': 'len', 'cursor': 3})]:
+            self.send(op, **params)
+            reply = self.events.get(timeout=15)
+            self.assertEqual(reply['event'], 'result', reply)
+            if op == 'variables':
+                rows = {row['name']: row for row in reply['variables']}
+                self.assertEqual(rows['notebook_answer']['value'], '42')
+                self.assertLess(len(rows['long_text']['value']), 200)
+                self.assertEqual(rows['item']['type'], 'Custom')
+                self.assertIn('200', rows['array_items']['value'])
+            elif op == 'complete':
+                self.assertIn('notebook_answer', reply['matches'])
+                self.assertEqual(reply['start'], 0)
+            else:
+                self.assertIn('len', reply['info'])
+        self.send('execute', code='notebook_answer')
+        self.assertEqual(self.until('result')[-1]['execution_count'], first + 1)
+
     def test_execution_outputs_and_restart(self):
         self.send('execute', code='answer=40\nprint("hello")')
         events = self.until('result')

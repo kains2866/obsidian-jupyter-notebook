@@ -1,5 +1,11 @@
 import {expect,it,vi} from 'vitest';
-import {listKernels,pickKernel} from '../src/kernel-picker';
+import {listKernels,pickKernel,kernelLanguage} from '../src/kernel-picker';
+it('prefers kernelspec language and recognizes common Julia and R names',()=>{
+ expect(kernelLanguage({name:'lab',label:'Lab',language:'Julia'})).toBe('julia');
+ expect(kernelLanguage({name:'ir',label:'R'})).toBe('r');
+ expect(kernelLanguage({name:'julia-1.11',label:'Julia'})).toBe('julia');
+ expect(kernelLanguage({name:'unknown',label:'Unknown'})).toBe('plain');
+});
 
 const exec=vi.hoisted(()=>vi.fn());
 vi.mock('node:child_process',()=>({execFile:exec}));

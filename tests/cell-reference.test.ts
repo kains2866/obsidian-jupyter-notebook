@@ -1,6 +1,13 @@
 import {it,expect} from 'vitest';
 import {cellReference,locateCell,parseEmbed} from '../src/cell-reference';
 import {newCell} from '../src/notebook';
+it('resolves unique cell names and an optional one-based output number',()=>{
+ const cell={...newCell('code'),metadata:{name:'回归_1'}};
+ expect(locateCell([cell],'#cell-name=回归_1')).toBe(0);
+ expect(locateCell([cell,cell],'#cell-name=回归_1')).toBeUndefined();
+ expect(parseEmbed('a.ipynb#cell-name=回归_1&output=2')).toEqual({path:'a.ipynb',ref:'#cell-name=回归_1',output:2});
+ expect(parseEmbed('a.ipynb#cell=x&output=0')).toBeUndefined();
+});
 
 it('resolves a copied cell after reordering, rejects missing and ambiguous ids',()=>{
  const a={...newCell('code'),id:'a-B_1'}, b=newCell('markdown');

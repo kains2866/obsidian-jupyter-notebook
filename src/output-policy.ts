@@ -1,5 +1,5 @@
 import {valueText} from './value-text';
-import {editCell,type Notebook,type Output} from './notebook';
+import type {Notebook,Output} from './notebook';
 export interface OutputOptions {warnCellMiB:number;warnNotebookMiB:number;hardLimit:boolean;autoDiscardOld:boolean;collapse:boolean;collapseHeight:number;lazyImages:boolean;releaseHistoryOnClear:boolean}
 export const DEFAULT_OUTPUT_OPTIONS:OutputOptions={warnCellMiB:50,warnNotebookMiB:200,hardLimit:false,autoDiscardOld:false,collapse:true,collapseHeight:600,lazyImages:true,releaseHistoryOnClear:false};
 const sizes=new WeakMap<Output,number>();
@@ -11,7 +11,64 @@ export function cacheStreamAppend(previous:Output,next:Output,chunk:unknown):voi
  const pair=/[\uD800-\uDBFF]$/.test(old)&&/^[\uDC00-\uDFFF]/.test(added);
  sizes.set(next,outputBytes(previous)+new TextEncoder().encode(JSON.stringify(added)).length-2-(pair?8:0));
 }
-export function outputUsage(notebook:Notebook,index:number):{cell:number;notebook:number}{const totals=notebook.cells.map(cell=>(cell.outputs??[]).reduce((sum,output)=>sum+outputBytes(output),0));return {cell:totals[index]??0,notebook:totals.reduce((a,b)=>a+b,0)}}
-export function exceedsOutputBudget(notebook:Notebook,index:number,options:OutputOptions):boolean{const usage=outputUsage(notebook,index);return notebook.cells.some(cell=>(cell.outputs??[]).reduce((sum,output)=>sum+outputBytes(output),0)>options.warnCellMiB*1048576)||usage.notebook>options.warnNotebookMiB*1048576}
-/** Only called on newly received output; loading a notebook never trims its data. */
-export function discardOldOutputs(notebook:Notebook,index:number,options:OutputOptions,preserveLatest=false):Notebook{let next=notebook;for(const position of [...next.cells.keys()].filter(i=>i!==index).concat(index)){while(exceedsOutputBudget(next,index,options)&&(next.cells[position].outputs?.length??0)>(preserveLatest&&position===index?1:0)){next=editCell(next,position,{outputs:next.cells[position].outputs!.slice(1)})}}return next}
+const MiB=1048576;
+const bytes=(outputs:Output[]=[])=>outputs.reduce((sum,o)=>sum+outputBytes(o),0);
+interface Usage {index:number;cell:number;notebook:number}
+const usageCache=new WeakMap<Notebook,Usage>();
+function measure(n:Notebook,index:number):Usage{
+ const cached=usageCache.get(n);
+ if(cached?.index===index)return cached;
+ const usage={index,cell:0,notebook:0};
+ n.cells.forEach((cell,i)=>{
+  const size=bytes(cell.outputs);usage.notebook+=size;
+  if(i===index)usage.cell=size;
+ });
+ usageCache.set(n,usage);return usage;
+}
+/** applyOutput appends one record, merges the last stream, or clears this cell.
+ * Cross-cell display updates must go through a fresh measurement instead. */
+export function cacheLocalOutput(before:Notebook,after:Notebook,index:number):void{
+ const old=measure(before,index);
+ const previous=before.cells[index].outputs??[],next=after.cells[index].outputs??[];
+ const cell=next.length===0?0:old.cell+outputBytes(next.at(-1)!)-(next.length===previous.length?outputBytes(previous.at(-1)!):0);
+ usageCache.set(after,{...old,cell,notebook:old.notebook-old.cell+cell});
+}
+export function outputUsage(n:Notebook,index:number):{cell:number;notebook:number}{
+ const {cell,notebook}=measure(n,index);return {cell,notebook};
+}
+/** A display update can replace several records outside the executing cell. */
+interface DisplayChanges {cells:number[];updated:Set<Output>}
+export function displayChanges(before:Notebook,after:Notebook):DisplayChanges{
+ const updated=new Set<Output>(),cells:number[]=[];
+ after.cells.forEach((cell,i)=>{
+  const previous=before.cells[i].outputs;
+  const count=updated.size;
+  cell.outputs?.forEach((output,j)=>{if(output!==previous?.[j])updated.add(output)});
+  if(updated.size!==count)cells.push(i);
+ });
+ return {cells,updated};
+}
+export function exceedsOutputBudget(n:Notebook,index:number,options:OutputOptions,changes?:DisplayChanges):boolean{
+ const usage=measure(n,index),limit=options.warnCellMiB*MiB;
+ // A pre-existing large output is not a new per-cell violation elsewhere.
+ return usage.notebook>options.warnNotebookMiB*MiB||
+  (changes?changes.cells.some(i=>bytes(n.cells[i].outputs)>limit):usage.cell>limit);
+}
+/** Only a remaining notebook-wide excess can evict unrelated outputs. */
+export function discardOldOutputs(n:Notebook,index:number,options:OutputOptions,preserveLatest=false,changes?:DisplayChanges):Notebook{
+ const cells=n.cells.slice();let total=measure(n,index).notebook;
+ function trim(i:number,excess:number){
+  const outputs=cells[i].outputs;
+  if(!outputs?.length||excess<=0)return;
+  const kept=outputs.filter((output,j)=>{
+   if(excess<=0||changes?.updated.has(output)||(!changes&&preserveLatest&&i===index&&j===outputs.length-1))return true;
+   const size=outputBytes(output);excess-=size;total-=size;return false;
+  });
+  if(kept.length!==outputs.length)cells[i]={...cells[i],outputs:kept};
+ }
+ for(const i of changes?.cells??[index])trim(i,bytes(cells[i].outputs)-options.warnCellMiB*MiB);
+ const budget=options.warnNotebookMiB*MiB;
+ for(let i=0;i<cells.length&&total>budget;i++)if(i!==index)trim(i,total-budget);
+ if(total>budget)trim(index,total-budget);
+ return {...n,cells};
+}

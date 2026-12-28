@@ -2,6 +2,7 @@
 import json
 import os
 import queue
+import re
 import signal
 import sys
 import threading
@@ -132,6 +133,76 @@ def execute(request):
             break
 
 
+# Runs in an isolated namespace inside an already-running IPython kernel. Never
+# evaluate text supplied by a cell or call repr on arbitrary user objects.
+VARIABLE_SNAPSHOT = '''
+from IPython.display import JSON
+import sys, types
+def scalar(v):
+    if type(v) is str:
+        return v[:140] + ('…' if len(v) > 140 else '')
+    if type(v) is int and v.bit_length() > 400:
+        return '…'
+    if type(v) in (int, float, complex, bool, type(None)):
+        return str(v)
+    return ''
+
+def describe(v):
+    if type(v) in (list, tuple, dict, set, frozenset, bytes):
+        return str(len(v)), []
+    frame = type(v) is getattr(sys.modules.get('pandas'), 'DataFrame', None)
+    array = type(v) is getattr(sys.modules.get('numpy'), 'ndarray', None)
+    if frame or array:
+        shape = ' × '.join(map(str, v.shape[:8]))
+        if len(v.shape) == 2:
+            block = v.iloc[:5,:6] if frame else v[:5,:6]
+            values = block.values.tolist() if frame else block.tolist()
+            header = [[scalar(c)[:32] for c in block.columns]] if frame else []
+            return shape, header + [[scalar(c)[:32] for c in r] for r in values]
+        return shape, []
+    return scalar(v), []
+
+rows = []
+for name, obj in ns.items():
+    if type(name) is not str or name.startswith('_') or name in ('In','Out','exit','quit','get_ipython','open'):
+        continue
+    if type(obj) in (types.ModuleType,types.FunctionType,types.BuiltinFunctionType,type):
+        continue
+    try:
+        value, preview = describe(obj)
+        rows.append(dict(name=name[:128], type=type(obj).__name__[:64], value=value, preview=preview))
+    except Exception:
+        continue
+    if len(rows) >= 200:
+        break
+result = JSON(rows)
+'''
+
+
+def assist(request):
+    op = request['op']
+    if op == 'variables':
+        expression = "(lambda scope: (exec(%r, scope), scope['result'])[1])({'ns': globals()})" % VARIABLE_SNAPSHOT
+        reply = client.execute('', silent=True, store_history=False, allow_stdin=False,
+                               user_expressions={'snapshot': expression}, reply=True, timeout=5)
+        result = reply['content']['user_expressions']['snapshot']
+        if result.get('status') != 'ok':
+            raise ValueError('Variable snapshot unavailable')
+        emit(request['id'], 'result', variables=result['data']['application/json'])
+        return
+    code, cursor = request.get('code'), request.get('cursor')
+    if not isinstance(code, str) or len(code) > 65536 or not isinstance(cursor, int) or not 0 <= cursor <= len(code):
+        raise ValueError('Invalid editor query')
+    method = client.complete if op == 'complete' else client.inspect
+    reply = method(code=code, cursor_pos=cursor, reply=True, timeout=4)['content']
+    if op == 'complete':
+        matches = [s for s in reply.get('matches', [])[:100] if isinstance(s, str) and len(s) <= 512]
+        emit(request['id'], 'result', matches=matches, start=reply.get('cursor_start', cursor), end=reply.get('cursor_end', cursor))
+    else:
+        text = reply.get('data', {}).get('text/plain', '')
+        emit(request['id'], 'result', info=re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', text[:4096]))
+
+
 def main():
     global manager, client
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
@@ -176,6 +247,10 @@ def main():
                     raise ValueError('Start a kernel first')
                 elif op == 'execute':
                     execute(request)
+                elif op in ('complete', 'inspect', 'variables'):
+                    if op == 'variables' and name:
+                        raise ValueError('Variable snapshots require the Python environment')
+                    assist(request)
                 elif op == 'restart':
                     manager.restart_kernel(now=True)
                     client.wait_for_ready(timeout=30)

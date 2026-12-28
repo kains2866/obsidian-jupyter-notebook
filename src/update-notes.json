@@ -1,4 +1,16 @@
 {
+  "0.9.0": {
+    "zh": [
+      "新增内核补全、函数说明和 Python 变量查看器",
+      "支持分段运行、专注阅读、表格筛选排序和会话检查点",
+      "修复单格输出超限时可能清除其他单元格结果的问题"
+    ],
+    "en": [
+      "Get kernel completions, function help and a Python variable explorer",
+      "Run ranges of cells, read with code folded, filter and sort tables, and compare session checkpoints",
+      "Prevent per-cell output limits from discarding unrelated results"
+    ]
+  },
   "0.8.0": {
     "zh": [
       "支持选择本机 Jupyter 内核，包括 IJulia",

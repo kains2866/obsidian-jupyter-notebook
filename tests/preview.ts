@@ -39,12 +39,14 @@ const post=async(op:string,data:Record<string,unknown>={})=>{
 const attachmentPreviews=new Map<HTMLElement,()=>void>();
 const exportImage=async(uri:string,cell:import('../src/notebook').Cell)=>{const image=decodeNotebookAttachment(cell,uri);if(!image||'error'in image)return;return image.mime==='image/svg+xml'?{svg:sanitizeNotebookSvg(new TextDecoder().decode(image.data),html=>actions.sanitize(html))}:exportRasterDataUri(image.mime,image.data)};
 const actions:import('../src/editor').EditorActions={
+ queryKernel:(op,code,cursor)=>post(op,{code,cursor}),
+ diskText:async()=>disk,
  translate:createTranslator(new URLSearchParams(location.search).get('lang')==='en'?'en':'zh'),
  save:async()=>{await session.save({read:async()=>disk,write:async text=>{disk=text;(window as any).savedNotebook=JSON.parse(text)}})},
  saveCopy:async()=>{},reload:async()=>{},confirm:async()=>true,
  exportHtml:async()=>{const html=await exportNotebookHtml(session.notebook,{title:'Notebook Export Preview',resolveImage:exportImage,sanitizeHtml:createExportHtmlSanitizer(document,actions.sanitize,{resolveImage:exportImage})});saveOutput(html,'text/html','notebook-preview.html',document)},
  run:async(index)=>{previewExecution=undefined;const code=codeSnapshot();const outcome=await session.run(index,{execute:async(code,emit)=>{const result=await post('execute',{code});result.outputs.forEach((o:Output)=>emit(o));return result}});previewExecution=outcome==='ok'?'success':'error';previewExecutedCode=code;editor.refresh()},
- runAll:async()=>{for(let i=0;i<session.notebook.cells.length;i++)await session.run(i,{execute:async(code,emit)=>{const r=await post('execute',{code});r.outputs.forEach((o:Output)=>emit(o));return r}})},
+ runAll:async(start=0,end=Infinity)=>{for(let i=start;i<=end&&i<session.notebook.cells.length;i++)if(await session.run(i,{execute:async(code,emit)=>{const r=await post('execute',{code});r.outputs.forEach((o:Output)=>emit(o));return r}})!=='ok')break},
  interrupt:async()=>{inputController?.abort();await post('interrupt')},restart:async()=>{await post('restart')},
  kernelState:()=>session.running?'busy':previewKernelState,lastExecution:()=>previewExecution&&previewExecutedCode!==undefined&&previewExecutedCode!==codeSnapshot()?'modified':previewExecution,clearVariables:async()=>{await post('restart')},
  environment:()=>'.venv · Python 3.12',chooseEnvironment:async()=>{},
